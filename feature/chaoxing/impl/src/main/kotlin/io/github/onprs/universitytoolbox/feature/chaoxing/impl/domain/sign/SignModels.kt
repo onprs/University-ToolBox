@@ -112,6 +112,9 @@ interface SignActionHandler {
 
     fun canHandle(detail: ChaoxingActiveDetail): Boolean = detail.signType in supportedTypes
 
+    /** 纯本地参数校验，在预加载签到页之前执行，避免缺参时仍向服务端发起请求。 */
+    fun validateLocalInputs(detail: ChaoxingActiveDetail, request: SignExecutionRequest): SignExecutionResult? = null
+
     suspend fun execute(
         account: SignAccountIdentity,
         detail: ChaoxingActiveDetail,

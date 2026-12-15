@@ -593,6 +593,7 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
                 activityTitle = current.detail?.title ?: "课堂签到",
                 request = request,
                 prefetchedDetail = current.detail,
+                prefetchedDetailAccountId = route.accountId,
             )
             val captchaHit = summary.reports
                 .mapNotNull { it.result as? SignExecutionResult.RequiresCaptcha }

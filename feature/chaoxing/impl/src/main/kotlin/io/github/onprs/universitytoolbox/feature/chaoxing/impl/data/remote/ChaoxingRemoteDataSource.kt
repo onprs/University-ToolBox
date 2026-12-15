@@ -217,7 +217,11 @@ class ChaoxingRemoteDataSource @Inject constructor(
     }
 
     /** 拉取单次签到活动的详细配置（使用 `getPPTActiveInfo` 实测有效端点）。 */
-    suspend fun fetchActiveDetail(accountId: String, activeId: Long): AppResult<ChaoxingActiveDetail> {
+    suspend fun fetchActiveDetail(
+        accountId: String,
+        activeId: Long,
+        userAgent: String? = null,
+    ): AppResult<ChaoxingActiveDetail> {
         return withContext(dispatchers.io) {
             val url = endpointConfig.getPptActiveInfoUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("activeId", activeId.toString())
@@ -225,7 +229,10 @@ class ChaoxingRemoteDataSource @Inject constructor(
 
             val request = Request.Builder()
                 .url(url)
-                .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+                .header(
+                    ChaoxingHttpExecutor.HEADER_USER_AGENT,
+                    userAgent?.takeIf { it.isNotBlank() } ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT,
+                )
                 .tag(AccountContext::class.java, AccountContext(accountId))
                 .get()
                 .build()
@@ -253,13 +260,17 @@ class ChaoxingRemoteDataSource @Inject constructor(
         }
     }
 
-    /** 预加载 H5 签到上下文页面。 */
+    /**
+     * 预加载 H5 签到上下文页面。
+     * 必须与后续 `stuSignajax` 使用同一账号客户端指纹，否则服务端会判定签到环境不符。
+     */
     suspend fun preSign(
         accountId: String,
         courseId: Long,
         clazzId: Long,
         activeId: Long,
         uid: String,
+        userAgent: String? = null,
     ): AppResult<ChaoxingPreSignPageInfo> = withContext(dispatchers.io) {
         val url = endpointConfig.newSignPreSignUrl.toHttpUrl().newBuilder()
             .addQueryParameter("courseId", courseId.toString())
@@ -276,7 +287,10 @@ class ChaoxingRemoteDataSource @Inject constructor(
 
         val request = Request.Builder()
             .url(url)
-            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+            .header(
+                ChaoxingHttpExecutor.HEADER_USER_AGENT,
+                userAgent?.takeIf { it.isNotBlank() } ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT,
+            )
             .tag(AccountContext::class.java, AccountContext(accountId))
             .get()
             .build()
@@ -288,11 +302,21 @@ class ChaoxingRemoteDataSource @Inject constructor(
         if (executor.isSessionExpiredResponse(response)) {
             return@withContext AppResult.Failure(DomainError.Unauthorized("会话已过期，请重新登录"))
         }
+        if (response.code !in HTTP_SUCCESS_MIN..HTTP_SUCCESS_MAX) {
+            return@withContext AppResult.Failure(
+                DomainError.Network("预加载签到页失败 (${response.code})", httpCode = response.code),
+            )
+        }
         AppResult.Success(htmlParser.parsePreSignHtml(response.body))
     }
 
     /** 校验手势或数字签到码前置接口。 */
-    suspend fun checkSignCode(accountId: String, activeId: Long, signCode: String): AppResult<Boolean> {
+    suspend fun checkSignCode(
+        accountId: String,
+        activeId: Long,
+        signCode: String,
+        userAgent: String? = null,
+    ): AppResult<Boolean> {
         return withContext(dispatchers.io) {
             val url = endpointConfig.checkSignCodeUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("activeId", activeId.toString())
@@ -300,7 +324,10 @@ class ChaoxingRemoteDataSource @Inject constructor(
                 .build()
             val request = Request.Builder()
                 .url(url)
-                .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+                .header(
+                    ChaoxingHttpExecutor.HEADER_USER_AGENT,
+                    userAgent?.takeIf { it.isNotBlank() } ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT,
+                )
                 .tag(AccountContext::class.java, AccountContext(accountId))
                 .get()
                 .build()
@@ -408,6 +435,8 @@ class ChaoxingRemoteDataSource @Inject constructor(
     /** 提交签到或签退请求至 `/pptSign/stuSignajax`。 */
     suspend fun submitStuSignAjax(accountId: String, params: StuSignSubmitParams): AppResult<ChaoxingSignRawOutcome> {
         return withContext(dispatchers.io) {
+            val userAgent = params.clientUserAgent?.takeIf { it.isNotBlank() }
+                ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT
             val urlBuilder = endpointConfig.stuSignAjaxUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("activeId", params.activeId.toString())
                 .addQueryParameter("uid", params.uid)
@@ -415,6 +444,7 @@ class ChaoxingRemoteDataSource @Inject constructor(
                 .addQueryParameter("appType", ChaoxingEndpointConfig.DEFAULT_APP_TYPE)
                 .addQueryParameter("name", params.displayName)
                 .addQueryParameter("clientip", "")
+                .addQueryParameter("useragent", userAgent)
                 .addQueryParameter("latitude", params.latitude)
                 .addQueryParameter("longitude", params.longitude)
 
@@ -426,8 +456,6 @@ class ChaoxingRemoteDataSource @Inject constructor(
             params.validate?.let { urlBuilder.addQueryParameter("validate", it) }
             params.deviceCode?.takeIf { it.isNotBlank() }?.let { urlBuilder.addQueryParameter("deviceCode", it) }
 
-            val userAgent = params.clientUserAgent?.takeIf { it.isNotBlank() }
-                ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT
             val request = Request.Builder()
                 .url(urlBuilder.build())
                 .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, userAgent)
@@ -467,7 +495,11 @@ class ChaoxingRemoteDataSource @Inject constructor(
     }
 
     /** 解析课堂签到二维码内容；若为跳转短链且缺 `enc` 则追踪一次重定向提取 `rcode`。 */
-    suspend fun resolveQrPayload(accountId: String, rawQrContent: String): AppResult<ChaoxingQrPayload> {
+    suspend fun resolveQrPayload(
+        accountId: String,
+        rawQrContent: String,
+        userAgent: String? = null,
+    ): AppResult<ChaoxingQrPayload> {
         return withContext(dispatchers.io) {
             val direct = ChaoxingQrParser.parse(rawQrContent)
             if (direct != null) {
@@ -478,7 +510,10 @@ class ChaoxingRemoteDataSource @Inject constructor(
 
             val request = Request.Builder()
                 .url(parsedUrl)
-                .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+                .header(
+                    ChaoxingHttpExecutor.HEADER_USER_AGENT,
+                    userAgent?.takeIf { it.isNotBlank() } ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT,
+                )
                 .tag(AccountContext::class.java, AccountContext(accountId))
                 .get()
                 .build()
@@ -527,6 +562,8 @@ class ChaoxingRemoteDataSource @Inject constructor(
 
     companion object {
         private const val ATTEND_INFO_CONCURRENCY = 6
+        private const val HTTP_SUCCESS_MIN = 200
+        private const val HTTP_SUCCESS_MAX = 299
         private const val PAN_AUTH_EXPIRED_NEW_CODE = 200013
         private const val PAN_AUTH_EXPIRED_CODE = -10
         private const val PAN_AUTH_FORBIDDEN_CODE = -4

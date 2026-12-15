@@ -32,6 +32,8 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
         validate: String = "",
         isPasswordEncrypted: Boolean = false,
         customUserAgent: String? = null,
+        /** 非空时要求登录结果必须落在该账号分区，避免重登漂移到其他已绑定身份。 */
+        expectedCanonicalAccountId: String? = null,
     ): AppResult<ChaoxingLoginOutcome> = withContext(dispatchers.io) {
         val trimmedAccount = accountInput.trim()
         if (trimmedAccount.isEmpty() || plainPassword.isEmpty()) {
@@ -88,7 +90,7 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
                 DomainError.Network("登录响应解析失败", httpCode = response.code),
             )
 
-        mapLoginDto(dto, provisionalAccountId, trimmedAccount, userAgent)
+        mapLoginDto(dto, provisionalAccountId, trimmedAccount, userAgent, expectedCanonicalAccountId)
     }
 
     /** 初始化桌面端扫码登录临时会话并提取二维码地址。 */
@@ -267,6 +269,7 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
         provisionalAccountId: String,
         accountInput: String,
         userAgent: String? = null,
+        expectedCanonicalAccountId: String? = null,
     ): AppResult<ChaoxingLoginOutcome> {
         if (dto.status && dto.containTwoFactorLogin) {
             val targetUrl = dto.twoFactorLoginUrl ?: dto.twoFactorLoginPCUrl.orEmpty()
@@ -279,7 +282,12 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
         }
         if (dto.status) {
             return when (
-                val profileRes = finalizeAuthenticatedProfile(provisionalAccountId, accountInput, userAgent)
+                val profileRes = finalizeAuthenticatedProfile(
+                    provisionalAccountId = provisionalAccountId,
+                    fallbackPhone = accountInput,
+                    userAgent = userAgent,
+                    expectedCanonicalAccountId = expectedCanonicalAccountId,
+                )
             ) {
                 is AppResult.Success -> AppResult.Success(
                     ChaoxingLoginOutcome.Authenticated(
@@ -312,12 +320,18 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
         provisionalAccountId: String,
         fallbackPhone: String,
         userAgent: String? = null,
+        expectedCanonicalAccountId: String? = null,
     ): AppResult<Pair<String, ChaoxingAccountProfile>> {
         val profile = when (val res = fetchAccountProfile(provisionalAccountId, fallbackPhone, userAgent)) {
             is AppResult.Success -> res.data
             is AppResult.Failure -> return res
         }
         val canonicalAccountId = "cx_${profile.uid}"
+        if (expectedCanonicalAccountId != null && canonicalAccountId != expectedCanonicalAccountId) {
+            // 身份不一致：只清理本次临时会话，绝不触碰目标账号已存的 Cookie 分区。
+            cookieVault.clearAccount(provisionalAccountId)
+            return AppResult.Failure(DomainError.Unauthorized("登录账号与目标账号不一致"))
+        }
         cookieVault.migrateAccountSession(provisionalAccountId, canonicalAccountId)
         return AppResult.Success(canonicalAccountId to profile)
     }

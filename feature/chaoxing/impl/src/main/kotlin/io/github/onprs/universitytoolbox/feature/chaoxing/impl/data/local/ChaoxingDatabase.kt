@@ -16,7 +16,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
         ChaoxingPresetLocationEntity::class,
         ChaoxingPreferenceEntity::class,
     ],
-    version = 2,
+    version = 3,
     exportSchema = true,
 )
 abstract class ChaoxingDatabase : RoomDatabase() {
@@ -70,6 +70,13 @@ abstract class ChaoxingDatabase : RoomDatabase() {
                         PRIMARY KEY(`key`)
                     )
                     """.trimIndent(),
+                )
+            }
+        }
+        val MIGRATION_2_3: Migration = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `chaoxing_sign_records` ADD COLUMN `environmentSnapshot` TEXT",
                 )
             }
         }

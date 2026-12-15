@@ -43,6 +43,12 @@ interface ChaoxingAccountDao {
     suspend fun deleteById(accountId: String)
 
     @Query(
+        "UPDATE chaoxing_accounts SET uid = :uid, fid = :fid, displayName = :displayName, " +
+            "schoolName = :schoolName WHERE accountId = :accountId",
+    )
+    suspend fun updateIdentity(accountId: String, uid: String, fid: String, displayName: String, schoolName: String)
+
+    @Query(
         "UPDATE chaoxing_accounts SET deviceCode = :deviceCode, " +
             "isUnifiedDeviceCode = :isUnified, clientUniqueId = :uniqueId, " +
             "deviceModel = :deviceModel WHERE accountId = :accountId",

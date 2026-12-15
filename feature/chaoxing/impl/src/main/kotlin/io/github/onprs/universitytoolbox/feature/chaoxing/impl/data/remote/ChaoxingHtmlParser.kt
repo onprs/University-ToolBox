@@ -27,6 +27,9 @@ data class ChaoxingPreSignPageInfo(
  * 超星 HTML 页面防腐解析器（覆盖 `mooc2-ans` 课程列表、登录页隐藏域及签到预加载页）。
  */
 class ChaoxingHtmlParser @Inject constructor() {
+
+    private val styleWhitespaceRegex = Regex("\\s+")
+
     /**
      * 解析 `mooc2-ans/visit/courselistdata` 返回的课程卡片 HTML 片段。
      */
@@ -108,15 +111,11 @@ class ChaoxingHtmlParser @Inject constructor() {
         fun hiddenVal(id: String): String? =
             doc.selectFirst("input#$id, input[name=$id]")?.attr("value")?.trim()?.takeIf { it.isNotEmpty() }
 
-        val statusHint = doc.selectFirst(".zhuangtai, .sign-status, .tip, .status-text, h2, p.title")
+        val statusHint = doc.select(".zhuangtai, .sign-status, .status-text, #statuscontent")
+            .firstOrNull { !it.isHiddenElement() && it.text().isNotBlank() }
             ?.text()
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
-            ?: when {
-                doc.text().contains("签到已结束") -> "签到已结束"
-                doc.text().contains("您已签到") || doc.text().contains("已签到") -> "已签到"
-                else -> null
-            }
 
         return ChaoxingPreSignPageInfo(
             activeId = hiddenVal("activeId")?.toLongOrNull(),
@@ -127,6 +126,13 @@ class ChaoxingHtmlParser @Inject constructor() {
             fid = hiddenVal("fid"),
             statusHint = statusHint,
         )
+    }
+
+    private fun Element.isHiddenElement(): Boolean = generateSequence(this) { it.parent() }.any { element ->
+        element.hasAttr("hidden") ||
+            element.attr("style").replace(styleWhitespaceRegex, "").lowercase().let { style ->
+                style.contains("display:none") || style.contains("visibility:hidden")
+            }
     }
 
     private fun parseCourseCard(card: Element, isPinned: Boolean): ChaoxingCourse? {

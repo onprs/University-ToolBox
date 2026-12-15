@@ -4,6 +4,7 @@ import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.github.onprs.universitytoolbox.core.common.dispatcher.DefaultDispatcherProvider
 import io.github.onprs.universitytoolbox.core.common.result.AppResult
+import io.github.onprs.universitytoolbox.core.common.result.DomainError
 import io.github.onprs.universitytoolbox.core.common.time.TimeProvider
 import io.github.onprs.universitytoolbox.core.license.api.LicenseCoordinator
 import io.github.onprs.universitytoolbox.core.license.api.LicenseEngine
@@ -14,12 +15,15 @@ import io.github.onprs.universitytoolbox.core.license.api.LockReason
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingAccountEntity
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingCredentialCipher
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingDatabase
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingActiveDetail
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingActivityStatus
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingAuthRemoteDataSource
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingEndpointConfig
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingHtmlParser
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingHttpExecutor
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingLoginCipher
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingRemoteDataSource
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingSignType
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.session.AccountCookieVault
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.session.AccountSessionInterceptor
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.session.InMemoryAccountCookieStorage
@@ -47,6 +51,8 @@ import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
 import mockwebserver3.RecordedRequest
+import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -59,6 +65,7 @@ import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
 
 @RunWith(RobolectricTestRunner::class)
+@Suppress("LargeClass")
 class ChaoxingQuotaAndSignStrategyTest {
     private lateinit var server: MockWebServer
     private lateinit var database: ChaoxingDatabase
@@ -66,9 +73,16 @@ class ChaoxingQuotaAndSignStrategyTest {
     private lateinit var accountManager: ChaoxingAccountManager
     private lateinit var signDispatcher: SignStrategyDispatcher
     private lateinit var batchCoordinator: MultiAccountSignCoordinator
+    private lateinit var cookieVault: AccountCookieVault
+    private lateinit var authRemote: ChaoxingAuthRemoteDataSource
 
     private var currentActiveInfoJson: String = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
+    private var currentPreSignHtml: String = "<div class='zhuangtai'>进行中</div>"
+    private var preSignHttpStatus: Int = HTTP_OK
+    private var forcedLoginUid: Long? = null
+    private var profileFid: Long = 100L
     private val recordedRequests = CopyOnWriteArrayList<String>()
+    private val recordedUserAgents = CopyOnWriteArrayList<Pair<String, String>>()
 
     @Before
     fun setUp() {
@@ -136,6 +150,8 @@ class ChaoxingQuotaAndSignStrategyTest {
         remote: ChaoxingRemoteDataSource,
         testCipher: ChaoxingCredentialCipher,
     ) {
+        this.cookieVault = cookieVault
+        this.authRemote = authRemote
         accountManager = ChaoxingAccountManager(
             accountDao = database.accountDao(),
             courseDao = database.courseDao(),
@@ -171,9 +187,7 @@ class ChaoxingQuotaAndSignStrategyTest {
 
         batchCoordinator = MultiAccountSignCoordinator(
             accountDao = database.accountDao(),
-            courseDao = database.courseDao(),
             signRecordDao = database.signRecordDao(),
-            remoteDataSource = remote,
             strategyDispatcher = signDispatcher,
             rateLimitCoordinator = rateLimiter,
             licenseCoordinator = licenseCoordinator,
@@ -226,11 +240,11 @@ class ChaoxingQuotaAndSignStrategyTest {
 
         // 普通签到
         currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
-        assertTrue(signDispatcher.dispatch(identity, baseReq) is SignExecutionResult.Success)
+        assertTrue(signDispatcher.dispatch(identity, baseReq).result is SignExecutionResult.Success)
 
         // 拍照签退（activeType = 74, ifphoto = 1）缺图挂起 -> 传图后上传并提交成功
         currentActiveInfoJson = activeInfoJson(activeType = 74, otherId = 0, ifPhoto = 1, needVcode = 0)
-        val missingPhoto = signDispatcher.dispatch(identity, baseReq)
+        val missingPhoto = signDispatcher.dispatch(identity, baseReq).result
         assertEquals(
             SignExecutionResult.RequiresExtraInput(SignMissingField.PHOTO_IMAGE, "该签到需要上传现场照片"),
             missingPhoto,
@@ -238,7 +252,7 @@ class ChaoxingQuotaAndSignStrategyTest {
         val photoRes = signDispatcher.dispatch(
             identity,
             baseReq.copy(photoBytes = byteArrayOf(1, 2, 3), photoFileName = "proof.jpg"),
-        )
+        ).result
         assertTrue(photoRes is SignExecutionResult.Success)
         assertTrue(recordedRequests.any { it.contains("objectId=obj_photo_99") })
 
@@ -247,7 +261,7 @@ class ChaoxingQuotaAndSignStrategyTest {
         val qrRes = signDispatcher.dispatch(
             identity,
             baseReq.copy(rawQrContent = "SIGNIN:aid=7001&source=15&Code=K1&enc=QR_ENC_88"),
-        )
+        ).result
         assertTrue(qrRes is SignExecutionResult.Success)
         assertTrue(recordedRequests.any { it.contains("enc=QR_ENC_88") })
 
@@ -256,22 +270,321 @@ class ChaoxingQuotaAndSignStrategyTest {
         val locRes = signDispatcher.dispatch(
             identity,
             baseReq.copy(latitude = 30.5, longitude = 114.3, address = "教学楼A"),
-        )
+        ).result
         assertTrue(locRes is SignExecutionResult.Success)
         assertTrue(recordedRequests.any { it.contains("ifTiJiao=1") })
 
         // 手势/签到码签到
         currentActiveInfoJson = activeInfoJson(otherId = 3, ifPhoto = 0, needVcode = 0)
-        val gestureRes = signDispatcher.dispatch(identity, baseReq.copy(signCode = "1235789"))
+        val gestureRes = signDispatcher.dispatch(identity, baseReq.copy(signCode = "1235789")).result
         assertTrue(gestureRes is SignExecutionResult.Success)
         assertTrue(recordedRequests.any { it.contains("signCode=1235789") })
 
         // 行为验证码挂起与回填恢复
         currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 1)
-        val captchaSuspended = signDispatcher.dispatch(identity, baseReq)
+        val captchaSuspended = signDispatcher.dispatch(identity, baseReq).result
         assertTrue(captchaSuspended is SignExecutionResult.RequiresCaptcha)
-        val resumed = signDispatcher.dispatch(identity, baseReq.copy(captchaValidate = "valid_ticket_01"))
+        val resumed = signDispatcher.dispatch(identity, baseReq.copy(captchaValidate = "valid_ticket_01")).result
         assertTrue(resumed is SignExecutionResult.Success)
+    }
+
+    @Test
+    fun `aligns request clazzId with account active detail and submits client useragent`() = runTest {
+        val clientUserAgent = "Dalvik/2.1.0 (Linux; U; Android 14; TestModel Build/UP1A) (device:TestModel)"
+        val identity = SignAccountIdentity(
+            accountId = "cx_9101",
+            uid = "9101",
+            fid = "100",
+            maskedAccount = "138****9101",
+            displayName = "同学乙",
+            deviceCode = "DC_9101",
+            clientUserAgent = clientUserAgent,
+        )
+        currentActiveInfoJson = activeInfoJson(otherId = 4, ifPhoto = 0, needVcode = 0, clazzId = 2002L)
+        recordedRequests.clear()
+        recordedUserAgents.clear()
+
+        val result = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(
+                courseId = 2001L,
+                clazzId = 1001L,
+                activeId = 7001L,
+                latitude = 30.5,
+                longitude = 114.3,
+                address = "教学楼A",
+            ),
+        ).result
+
+        assertTrue(result is SignExecutionResult.Success)
+        val preSignRequest = recordedRequests.first { it.startsWith("/newsign/preSign") }
+        assertTrue(preSignRequest.contains("classId=2002"))
+        assertEquals(
+            clientUserAgent,
+            recordedUserAgents.first { it.first.startsWith("/newsign/preSign") }.second,
+        )
+        val submitRequest = recordedRequests.first { it.startsWith("/pptSign/stuSignajax") }
+        val submitUrl = "http://localhost$submitRequest".toHttpUrl()
+        assertEquals(clientUserAgent, submitUrl.queryParameter("useragent"))
+        assertEquals(
+            clientUserAgent,
+            recordedUserAgents.first { it.first.startsWith("/pptSign/stuSignajax") }.second,
+        )
+        assertEquals("DC_9101", submitUrl.queryParameter("deviceCode"))
+    }
+
+    @Test
+    fun `rejects pre sign page bound to a different class`() = runTest {
+        val identity = SignAccountIdentity(
+            accountId = "cx_9201",
+            uid = "9201",
+            fid = "100",
+            maskedAccount = "138****9201",
+            displayName = "同学丙",
+        )
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0, clazzId = 1001L)
+        currentPreSignHtml = """
+            <input id="activeId" value="7001"/>
+            <input id="courseId" value="2001"/>
+            <input id="classId" value="9999"/>
+            <input id="puid" value="9201"/>
+        """.trimIndent()
+        recordedRequests.clear()
+
+        val result = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        ).result
+
+        assertEquals(
+            SignExecutionResult.Rejected("该账号所在班级与当前课程班级不一致，请确认该账号已加入本课程班级后重试"),
+            result,
+        )
+        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
+    }
+
+    @Test
+    fun `aborts submission when pre sign page fails to load`() = runTest {
+        val identity = SignAccountIdentity(
+            accountId = "cx_9301",
+            uid = "9301",
+            fid = "100",
+            maskedAccount = "138****9301",
+            displayName = "同学丁",
+        )
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
+        preSignHttpStatus = HTTP_SERVER_ERROR
+        recordedRequests.clear()
+
+        val result = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        ).result
+
+        assertTrue(result is SignExecutionResult.Failed)
+        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
+    }
+
+    @Test
+    fun `validates local inputs before requesting pre sign`() = runTest {
+        val identity = SignAccountIdentity(
+            accountId = "cx_9401",
+            uid = "9401",
+            fid = "100",
+            maskedAccount = "138****9401",
+            displayName = "同学戊",
+        )
+        currentActiveInfoJson = activeInfoJson(activeType = 74, otherId = 0, ifPhoto = 1, needVcode = 0)
+        recordedRequests.clear()
+
+        val result = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        ).result
+
+        assertEquals(
+            SignExecutionResult.RequiresExtraInput(SignMissingField.PHOTO_IMAGE, "该签到需要上传现场照片"),
+            result,
+        )
+        assertTrue(recordedRequests.none { it.startsWith("/newsign/preSign") })
+        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
+    }
+
+    @Test
+    fun `aborts submission when pre sign returns client error`() = runTest {
+        val identity = SignAccountIdentity(
+            accountId = "cx_9501",
+            uid = "9501",
+            fid = "100",
+            maskedAccount = "138****9501",
+            displayName = "同学己",
+        )
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
+        preSignHttpStatus = HTTP_CLIENT_ERROR
+        recordedRequests.clear()
+
+        val result = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        ).result
+
+        assertTrue(result is SignExecutionResult.Failed)
+        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
+    }
+
+    @Test
+    fun `does not treat already signed hint as terminal for sign out`() = runTest {
+        val identity = SignAccountIdentity(
+            accountId = "cx_9601",
+            uid = "9601",
+            fid = "100",
+            maskedAccount = "138****9601",
+            displayName = "同学庚",
+        )
+        currentActiveInfoJson = activeInfoJson(
+            activeType = 74,
+            otherId = 0,
+            ifPhoto = 0,
+            needVcode = 0,
+            ifOpenAddress = 1,
+        )
+        currentPreSignHtml = "<div class='zhuangtai'>已签到，待签退</div>"
+        recordedRequests.clear()
+
+        val result = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(
+                courseId = 2001L,
+                clazzId = 1001L,
+                activeId = 7001L,
+                latitude = 36.007,
+                longitude = 120.128,
+                address = "J7教学楼",
+            ),
+        ).result
+
+        assertTrue(result is SignExecutionResult.Success)
+        assertTrue(recordedRequests.any { it.startsWith("/pptSign/stuSignajax") })
+    }
+
+    @Test
+    fun `treats explicit already signed hint as terminal for regular sign`() = runTest {
+        val identity = SignAccountIdentity(
+            accountId = "cx_9701",
+            uid = "9701",
+            fid = "100",
+            maskedAccount = "138****9701",
+            displayName = "同学辛",
+        )
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
+        currentPreSignHtml = "<div class='zhuangtai'>您已签到</div>"
+        recordedRequests.clear()
+
+        val result = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        ).result
+
+        assertTrue(result is SignExecutionResult.AlreadySigned)
+        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
+    }
+
+    @Test
+    fun `reuses prefetched detail only for the originating account`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
+        database.accountDao().upsert(sampleDbAccount("cx_1", isPrimary = true))
+        database.accountDao().upsert(sampleDbAccount("cx_2", isPrimary = false))
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0, clazzId = 2002L)
+        recordedRequests.clear()
+
+        batchCoordinator.executeForAccounts(
+            targetAccountIds = listOf("cx_2", "cx_1"),
+            courseName = "软件工程",
+            activityTitle = "随堂点名",
+            request = SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+            prefetchedDetail = prefetchedActiveDetail(clazzId = 1111L),
+            prefetchedDetailAccountId = "cx_1",
+        )
+
+        val preSignRequests = recordedRequests.filter { it.startsWith("/newsign/preSign") }
+        assertEquals(2, preSignRequests.size)
+        assertTrue(preSignRequests[0].contains("classId=2002"))
+        assertTrue(preSignRequests[1].contains("classId=1111"))
+    }
+
+    @Test
+    fun `does not reuse prefetch when originating account is not selected`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
+        database.accountDao().upsert(sampleDbAccount("cx_1", isPrimary = true))
+        database.accountDao().upsert(sampleDbAccount("cx_2", isPrimary = false))
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0, clazzId = 2002L)
+        recordedRequests.clear()
+
+        batchCoordinator.executeForAccounts(
+            targetAccountIds = listOf("cx_2"),
+            courseName = "软件工程",
+            activityTitle = "随堂点名",
+            request = SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+            prefetchedDetail = prefetchedActiveDetail(clazzId = 1111L),
+            prefetchedDetailAccountId = "cx_1",
+        )
+
+        val preSignRequests = recordedRequests.filter { it.startsWith("/newsign/preSign") }
+        assertEquals(1, preSignRequests.size)
+        assertTrue(preSignRequests[0].contains("classId=2002"))
+    }
+
+    @Test
+    fun `rejects login that resolves to another account without migrating its session`() = runTest {
+        val result = authRemote.loginWithPassword(
+            provisionalAccountId = "provisional_identity_check",
+            accountInput = "13800000001",
+            plainPassword = "pwd_identity",
+            fid = "100",
+            expectedCanonicalAccountId = "cx_0",
+        )
+
+        assertTrue(result is AppResult.Failure)
+        assertTrue((result as AppResult.Failure).error is DomainError.Unauthorized)
+        assertTrue(cookieVault.getAllCookies("provisional_identity_check").isEmpty())
+    }
+
+    @Test
+    fun `repair does not clear another bound account session`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
+        val accountA = (accountManager.bindWithPassword("13800000001", "pwd_a") as AccountBindResult.Bound).account
+        val accountB = (accountManager.bindWithPassword("13800000002", "pwd_b") as AccountBindResult.Bound).account
+        cookieVault.saveFromResponse(
+            accountA.accountId,
+            listOf(
+                Cookie.Builder().name("UID").value("1001").domain("localhost").path("/").build(),
+            ),
+        )
+        val aBefore = cookieVault.getAllCookies(accountA.accountId)
+        assertTrue(aBefore.isNotEmpty())
+
+        forcedLoginUid = accountA.uid.toLong()
+        val repaired = accountManager.repairSessionIfPossible(accountB.accountId)
+
+        assertFalse(repaired)
+        assertEquals(aBefore, cookieVault.getAllCookies(accountA.accountId))
+        forcedLoginUid = null
+    }
+
+    @Test
+    fun `repair writes back changed fid and ignores placeholder fid`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 1)
+        val bound = (accountManager.bindWithPassword("13800000001", "pwd_fid") as AccountBindResult.Bound).account
+        assertEquals("100", bound.fid)
+
+        profileFid = 200L
+        assertTrue(accountManager.repairSessionIfPossible(bound.accountId))
+        assertEquals("200", database.accountDao().getById(bound.accountId)?.fid)
+
+        profileFid = 0L
+        assertTrue(accountManager.repairSessionIfPossible(bound.accountId))
+        assertEquals("200", database.accountDao().getById(bound.accountId)?.fid)
+        profileFid = 100L
     }
 
     @Test
@@ -287,12 +600,12 @@ class ChaoxingQuotaAndSignStrategyTest {
 
         // 签到码（otherId = 5）叠加位置范围校验（ifopenAddress = 1）：必须同时要求并携带签到码与经纬度
         currentActiveInfoJson = activeInfoJson(otherId = 5, ifPhoto = 0, needVcode = 0, ifOpenAddress = 1)
-        val missingCodeFirst = signDispatcher.dispatch(identity, baseReq)
+        val missingCodeFirst = signDispatcher.dispatch(identity, baseReq).result
         assertEquals(
             SignExecutionResult.RequiresExtraInput(SignMissingField.SIGN_CODE, "请输入教师公布的签到码"),
             missingCodeFirst,
         )
-        val missingLocationSecond = signDispatcher.dispatch(identity, baseReq.copy(signCode = "6789"))
+        val missingLocationSecond = signDispatcher.dispatch(identity, baseReq.copy(signCode = "6789")).result
         assertEquals(
             SignExecutionResult.RequiresExtraInput(
                 SignMissingField.LOCATION_COORDINATE,
@@ -304,7 +617,7 @@ class ChaoxingQuotaAndSignStrategyTest {
         val codeWithLocOk = signDispatcher.dispatch(
             identity,
             baseReq.copy(signCode = "6789", latitude = 36.007, longitude = 120.128, address = "J7教学楼"),
-        )
+        ).result
         assertTrue(codeWithLocOk is SignExecutionResult.Success)
         assertTrue(recordedRequests.any { it.contains("signCode=6789") && it.contains("ifTiJiao=1") })
 
@@ -316,7 +629,7 @@ class ChaoxingQuotaAndSignStrategyTest {
             needVcode = 0,
             ifOpenAddress = 1,
         )
-        val signOutMissingLoc = signDispatcher.dispatch(identity, baseReq)
+        val signOutMissingLoc = signDispatcher.dispatch(identity, baseReq).result
         assertEquals(
             SignExecutionResult.RequiresExtraInput(
                 SignMissingField.LOCATION_COORDINATE,
@@ -328,7 +641,7 @@ class ChaoxingQuotaAndSignStrategyTest {
         val signOutWithLocOk = signDispatcher.dispatch(
             identity,
             baseReq.copy(latitude = 36.007, longitude = 120.128, address = "J7教学楼"),
-        )
+        ).result
         assertTrue(signOutWithLocOk is SignExecutionResult.Success)
         assertTrue(recordedRequests.any { it.contains("latitude=36.007") && it.contains("ifTiJiao=1") })
     }
@@ -355,6 +668,10 @@ class ChaoxingQuotaAndSignStrategyTest {
 
         val savedRecords = database.signRecordDao().observeRecent().first()
         assertEquals(3, savedRecords.size)
+        val snapshots = savedRecords.mapNotNull { it.environmentSnapshot }
+        assertEquals(2, snapshots.size)
+        assertTrue(snapshots.all { it.contains("appliedClazzId=1001") })
+        assertTrue(snapshots.all { it.contains("preSignStatusHint=进行中") })
     }
 
     @Test
@@ -410,6 +727,7 @@ class ChaoxingQuotaAndSignStrategyTest {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 recordedRequests += request.target
+                recordedUserAgents += request.target to request.headers["User-Agent"].orEmpty()
                 val path = request.target
                 return when {
                     path.startsWith("/mlogin") -> MockResponse.Builder()
@@ -424,7 +742,11 @@ class ChaoxingQuotaAndSignStrategyTest {
                         MockResponse.Builder().code(HTTP_OK).body(currentActiveInfoJson).build()
 
                     path.startsWith("/newsign/preSign") ->
-                        MockResponse.Builder().code(HTTP_OK).body("<div class='zhuangtai'>进行中</div>").build()
+                        if (preSignHttpStatus != HTTP_OK) {
+                            MockResponse.Builder().code(preSignHttpStatus).body("").build()
+                        } else {
+                            MockResponse.Builder().code(HTTP_OK).body(currentPreSignHtml).build()
+                        }
 
                     path.startsWith("/widget/sign/pcStuSignController/checkSignCode") ->
                         MockResponse.Builder().code(HTTP_OK).body("{\"result\":1}").build()
@@ -450,9 +772,10 @@ class ChaoxingQuotaAndSignStrategyTest {
     private fun handleMockLogin(request: RecordedRequest): MockResponse {
         val body = request.body?.utf8().orEmpty()
         val uidSuffix = body.hashCode().toUInt().toString().take(4)
+        val uid = forcedLoginUid ?: "90$uidSuffix".toLong()
         return MockResponse.Builder()
             .code(HTTP_OK)
-            .addHeader("Set-Cookie", "UID=90$uidSuffix; Path=/")
+            .addHeader("Set-Cookie", "UID=$uid; Path=/")
             .addHeader("Set-Cookie", "_d=1700000000; Path=/")
             .addHeader("Set-Cookie", "vc3=vc3_$uidSuffix; Path=/; HttpOnly")
             .addHeader("Set-Cookie", "uf=uf_$uidSuffix; Path=/; HttpOnly")
@@ -462,14 +785,16 @@ class ChaoxingQuotaAndSignStrategyTest {
 
     private fun handleMockProfile(request: RecordedRequest): MockResponse {
         val cookie = request.headers["Cookie"].orEmpty()
-        val uid = Regex("""UID=(\d+)""").find(cookie)?.groupValues?.get(1)?.toLongOrNull() ?: 90001L
+        val uid = forcedLoginUid
+            ?: Regex("""UID=(\d+)""").find(cookie)?.groupValues?.get(1)?.toLongOrNull()
+            ?: 90001L
         val payload = """
             {
               "result": 1,
               "msg": {
                 "uid": $uid,
                 "puid": $uid,
-                "fid": 100,
+                "fid": $profileFid,
                 "name": "示例用户$uid",
                 "phone": "13800138000",
                 "schoolname": "示例高校"
@@ -485,13 +810,15 @@ class ChaoxingQuotaAndSignStrategyTest {
         ifPhoto: Int,
         needVcode: Int,
         ifOpenAddress: Int = if (otherId == 4) 1 else 0,
+        clazzId: Long = 1001L,
+        activeId: Long = 7001L,
     ): String = """
         {
           "result": 1,
           "msg": "success",
           "data": {
-            "id": 7001,
-            "clazzid": 1001,
+            "id": $activeId,
+            "clazzid": $clazzId,
             "name": "课堂签到",
             "activeType": $activeType,
             "otherId": $otherId,
@@ -503,6 +830,38 @@ class ChaoxingQuotaAndSignStrategyTest {
           }
         }
     """.trimIndent()
+
+    private fun prefetchedActiveDetail(clazzId: Long): ChaoxingActiveDetail = ChaoxingActiveDetail(
+        activeId = 7001L,
+        clazzId = clazzId,
+        title = "课堂签到",
+        activeType = 2,
+        otherId = 0,
+        signType = ChaoxingSignType.NORMAL,
+        isSignOut = false,
+        activityStatus = ChaoxingActivityStatus.IN_PROGRESS,
+        requiresPhoto = false,
+        requiresLocation = false,
+        requiresCaptcha = false,
+        dynamicQr = false,
+        qrRefreshSeconds = 0,
+        preventCheat = false,
+        requireFace = false,
+        requireWeChat = false,
+        locationText = null,
+        locationRangeMeters = null,
+        targetLatitude = null,
+        targetLongitude = null,
+        targetLatitudeGd = null,
+        targetLongitudeGd = null,
+        signInId = null,
+        signOutDurationMs = null,
+        startTimeMs = FIXED_NOW_MS,
+        endTimeMs = null,
+        serverNowMs = null,
+        releaseNum = 0,
+        attendNum = 0,
+    )
 
     private fun sampleDbAccount(accountId: String, isPrimary: Boolean): ChaoxingAccountEntity = ChaoxingAccountEntity(
         accountId = accountId,
@@ -558,6 +917,8 @@ class ChaoxingQuotaAndSignStrategyTest {
 
     companion object {
         private const val HTTP_OK = 200
+        private const val HTTP_CLIENT_ERROR = 404
+        private const val HTTP_SERVER_ERROR = 500
         private const val FIXED_NOW_MS = 1_700_000_000_000L
         private const val RATE_LIMIT_CAPACITY = 20
         private const val RATE_LIMIT_PERIOD_MS = 1000L

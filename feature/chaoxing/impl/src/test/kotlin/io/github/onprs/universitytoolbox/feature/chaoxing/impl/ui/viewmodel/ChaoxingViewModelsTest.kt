@@ -187,9 +187,7 @@ class ChaoxingViewModelsTest {
         )
         signCoordinator = MultiAccountSignCoordinator(
             accountDao = database.accountDao(),
-            courseDao = database.courseDao(),
             signRecordDao = database.signRecordDao(),
-            remoteDataSource = remote,
             strategyDispatcher = dispatcher,
             rateLimitCoordinator = limiter,
             licenseCoordinator = licenseCoordinator,
@@ -439,10 +437,21 @@ class ChaoxingViewModelsTest {
 
     private fun configureServer() {
         var nextUid = 9001L
+        val uidByCredential = HashMap<String, Long>()
+
+        /** 同一份登录表单始终映射到同一超星 uid，保证重登不会漂移到其他身份。 */
+        fun uidForLoginBody(request: RecordedRequest): Long =
+            uidByCredential.getOrPut(request.body?.utf8().orEmpty()) { nextUid++ }
+
+        fun uidFromCookie(request: RecordedRequest): Long =
+            Regex("""UID=(\d+)""").find(request.headers["Cookie"].orEmpty())
+                ?.groupValues?.get(1)?.toLongOrNull() ?: nextUid++
+
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse = when {
-                request.target.startsWith("/fanyalogin") -> mockFanyaLoginResponse(nextUid)
-                request.target.startsWith("/apis/login/userLogin4Uname.do") -> mockUserLoginResponse(nextUid++)
+                request.target.startsWith("/fanyalogin") -> mockFanyaLoginResponse(uidForLoginBody(request))
+                request.target.startsWith("/apis/login/userLogin4Uname.do") ->
+                    mockUserLoginResponse(uidFromCookie(request))
                 request.target.startsWith("/mycourse/backclazzdata") -> {
                     if (expireNextCourseFetch) {
                         expireNextCourseFetch = false

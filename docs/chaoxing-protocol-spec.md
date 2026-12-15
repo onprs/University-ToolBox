@@ -539,6 +539,7 @@
 1. **移动端 H5 预加载**：`GET https://mobilelearn.chaoxing.com/newsign/preSign`
    - Query 参数：`courseId`、`classId`、`activePrimaryId`（即 `activeId`）、`general=1`、`sys=1`、`ls=1`、`appType=15`、`tid=`、`uid`、`ut=s`
    - 响应：HTTP `200 text/html`，已签或已结束时直接渲染签到结果与状态图标/时间戳。
+   - 请求头 `User-Agent` 必须与后续 `stuSignajax` 使用同一账号客户端指纹；预加载页面回传的 `classId`/`courseId`/`puid` 应与本次提交的账号、课程、班级一致，否则服务端会判定签到环境不符。客户端在策略调度阶段先预加载并校验这些字段，校验不通过即中止提交（上述隐藏域字段名尚未在真实移动端页面实测复核）。
 2. **PC Web 端预加载**：`GET https://mobilelearn.chaoxing.com/widget/sign/pcStuSignController/preSign`
    - Query 参数：`activeId`、`classId`、`fid`、`courseId`
    - 响应：HTTP `200 text/html`，包含隐藏字段 `#activeId`、`#activeStatus`、`#courseId`、`#classId`、`#puid`、`#createUid`、`#fid`。
@@ -560,6 +561,7 @@
 | `appType` | 全部 | 客户端类型，H5/移动端固定传 `"15"` | 来自 `newsign/preSign` 与官方探测 |
 | `name` | 全部 | 学生姓名（可传空字符串 `""` 或用户姓名） | 公共可选参数 |
 | `clientip` | 全部 | 客户端 IP（可传空字符串 `""`） | 公共可选参数 |
+| `useragent` | 全部 | 客户端 UA，值需与请求头 `User-Agent` 完全一致（当前按账号原生客户端 UA 发送，是否需 WebView 形态待真实活动复核） | 来自官方 H5 页面内联脚本与客户端原生 UA |
 | `latitude` | 位置/通用 | 纬度字符串；非位置签到可传 `"-1"`；位置签到传真实纬度 | 在已结束位置签到中传入 `"-1"` 与 `"39.9"` 实测改变了服务端计算距离 |
 | `longitude` | 位置/通用 | 经度字符串；非位置签到可传 `"-1"`；位置签到传真实经度 | 在已结束位置签到中传入 `"-1"` 与 `"116.3"` 实测改变了服务端计算距离 |
 | `address` | 位置 | 位置文本描述 | 位置签到附加地址参数 |

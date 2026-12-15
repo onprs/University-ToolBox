@@ -71,6 +71,8 @@ data class ChaoxingSignRecordEntity(
     val outcome: String,
     val message: String,
     val timestampMs: Long,
+    /** 签到环境快照，仅在本地保存用于复现定位；旧记录为空。 */
+    val environmentSnapshot: String? = null,
 )
 
 /**

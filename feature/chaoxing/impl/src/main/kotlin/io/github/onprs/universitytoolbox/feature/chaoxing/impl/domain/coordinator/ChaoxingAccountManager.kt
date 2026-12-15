@@ -295,45 +295,75 @@ class ChaoxingAccountManager @Inject constructor(
         )
     }
 
-    /** 当账号存有加密凭据时，使用专属客户端指纹自动重登续期 Cookie 分区。 */
+    /**
+     * 当账号存有加密凭据时，使用专属客户端指纹自动重登续期 Cookie 分区。
+     * 重登返回的身份必须与原账号一致；机构变更时回写最新 `fid`，避免继续用旧机构提交签到。
+     */
     override suspend fun repairSessionIfPossible(accountId: String): Boolean {
         val account = accountDao.getById(accountId) ?: return false
         val creds = decryptStoredCredentials(account) ?: return false
         val ready = ensureAccountDeviceIdentity(account)
         val customUa = ChaoxingDeviceIdentityHelper.buildClientUserAgent(ready.deviceModel, ready.clientUniqueId)
 
-        suspend fun attemptLogin(targetFid: String): Boolean {
-            val provisionalId = "repair_${UUID.randomUUID()}"
-            val loginRes = authRemoteDataSource.loginWithPassword(
-                provisionalAccountId = provisionalId,
-                accountInput = creds.rawLogin,
-                plainPassword = creds.plainPassword,
-                fid = targetFid,
-                customUserAgent = customUa,
-            )
-            val authenticated = (loginRes as? AppResult.Success)?.data as? ChaoxingLoginOutcome.Authenticated
-            if (authenticated != null) {
-                if (authenticated.accountId != accountId) {
-                    cookieVault.migrateAccountSession(authenticated.accountId, accountId)
-                }
-            } else {
-                cookieVault.clearAccount(provisionalId)
-            }
-            return authenticated != null
-        }
-
-        val recovered = attemptLogin(creds.loginFid) ||
-            (
-                creds.loginFid == ChaoxingEndpointConfig.DEFAULT_FID &&
-                    ready.fid.isNotBlank() &&
-                    ready.fid != ChaoxingEndpointConfig.DEFAULT_FID &&
-                    ready.fid != "0" &&
-                    attemptLogin(ready.fid)
-                )
+        val recovered = attemptRepairLogin(accountId, ready, creds, creds.loginFid, customUa) ||
+            shouldRetryWithAccountFid(creds, ready) &&
+            attemptRepairLogin(accountId, ready, creds, ready.fid, customUa)
         if (recovered) {
             accountDao.updateSessionStatus(accountId, SESSION_ACTIVE, timeProvider.currentTimeMillis())
         }
         return recovered
+    }
+
+    private fun shouldRetryWithAccountFid(creds: StoredLoginCredentials, ready: ChaoxingAccountEntity): Boolean =
+        creds.loginFid == ChaoxingEndpointConfig.DEFAULT_FID &&
+            ready.fid.isNotBlank() &&
+            ready.fid != ChaoxingEndpointConfig.DEFAULT_FID &&
+            ready.fid != "0"
+
+    private suspend fun attemptRepairLogin(
+        accountId: String,
+        ready: ChaoxingAccountEntity,
+        creds: StoredLoginCredentials,
+        targetFid: String,
+        customUa: String,
+    ): Boolean {
+        val provisionalId = "repair_${UUID.randomUUID()}"
+        val loginRes = authRemoteDataSource.loginWithPassword(
+            provisionalAccountId = provisionalId,
+            accountInput = creds.rawLogin,
+            plainPassword = creds.plainPassword,
+            fid = targetFid,
+            customUserAgent = customUa,
+            expectedCanonicalAccountId = accountId,
+        )
+        val authenticated = (loginRes as? AppResult.Success)?.data as? ChaoxingLoginOutcome.Authenticated
+        if (authenticated == null) {
+            cookieVault.clearAccount(provisionalId)
+            return false
+        }
+        persistRepairedIdentity(accountId, ready, authenticated.profile)
+        return true
+    }
+
+    private suspend fun persistRepairedIdentity(
+        accountId: String,
+        ready: ChaoxingAccountEntity,
+        profile: ChaoxingAccountProfile,
+    ) {
+        val resolvedFid = profile.fid.trim()
+        val isUsableFid = resolvedFid.isNotEmpty() &&
+            resolvedFid != "0" &&
+            resolvedFid != ChaoxingEndpointConfig.DEFAULT_FID
+        if (!isUsableFid || resolvedFid == ready.fid) {
+            return
+        }
+        accountDao.updateIdentity(
+            accountId = accountId,
+            uid = profile.uid,
+            fid = resolvedFid,
+            displayName = profile.displayName.ifBlank { ready.displayName },
+            schoolName = profile.schoolName.ifBlank { ready.schoolName },
+        )
     }
 
     /** 确保账号拥有非空设备码与客户端会话指纹（兼容旧库记录平滑补齐）。 */

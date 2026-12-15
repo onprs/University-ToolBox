@@ -1,6 +1,10 @@
 package io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local
 
+import android.content.Context
 import androidx.room.Room
+import androidx.sqlite.db.SupportSQLiteDatabase
+import androidx.sqlite.db.SupportSQLiteOpenHelper
+import androidx.sqlite.db.framework.FrameworkSQLiteOpenHelperFactory
 import androidx.test.core.app.ApplicationProvider
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
@@ -192,6 +196,47 @@ class ChaoxingDatabaseTest {
         preferenceDao.upsert(ChaoxingPreferenceEntity(key = "hide_device_code_badge", value = "true"))
         assertEquals("true", preferenceDao.getValue("hide_device_code_badge"))
         assertEquals("true", preferenceDao.observeValue("hide_device_code_badge").first())
+    }
+
+    @Test
+    fun `migration 2 to 3 adds nullable environment snapshot column`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val dbName = "migration_2_3_test.db"
+        context.deleteDatabase(dbName)
+        val callback = object : SupportSQLiteOpenHelper.Callback(2) {
+            override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `chaoxing_sign_records` (" +
+                        "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `accountId` TEXT NOT NULL, " +
+                        "`maskedAccount` TEXT NOT NULL, `courseId` INTEGER NOT NULL, `courseName` TEXT NOT NULL, " +
+                        "`clazzId` INTEGER NOT NULL, `activeId` INTEGER NOT NULL, `activityTitle` TEXT NOT NULL, " +
+                        "`signType` TEXT NOT NULL, `outcome` TEXT NOT NULL, `message` TEXT NOT NULL, " +
+                        "`timestampMs` INTEGER NOT NULL)",
+                )
+            }
+
+            override fun onUpgrade(db: SupportSQLiteDatabase, oldVersion: Int, newVersion: Int) = Unit
+        }
+        val helper = FrameworkSQLiteOpenHelperFactory().create(
+            SupportSQLiteOpenHelper.Configuration.builder(context)
+                .name(dbName)
+                .callback(callback)
+                .build(),
+        )
+        val db = helper.writableDatabase
+        db.execSQL(
+            "INSERT INTO chaoxing_sign_records " +
+                "(accountId, maskedAccount, courseId, courseName, clazzId, activeId, activityTitle, " +
+                "signType, outcome, message, timestampMs) " +
+                "VALUES ('cx_1', '138****0000', 1, '课程', 2, 3, '签到', 'NORMAL', 'SUCCESS', '签到成功', 4)",
+        )
+        ChaoxingDatabase.MIGRATION_2_3.migrate(db)
+        db.query("SELECT environmentSnapshot FROM chaoxing_sign_records").use { cursor ->
+            assertTrue(cursor.moveToFirst())
+            assertTrue(cursor.isNull(0))
+        }
+        helper.close()
+        context.deleteDatabase(dbName)
     }
 
     private fun sampleAccount(accountId: String, isPrimary: Boolean, createdAt: Long): ChaoxingAccountEntity =

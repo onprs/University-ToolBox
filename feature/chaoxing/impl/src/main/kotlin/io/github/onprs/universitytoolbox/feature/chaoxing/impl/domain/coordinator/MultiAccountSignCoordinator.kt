@@ -1,6 +1,5 @@
 package io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator
 
-import io.github.onprs.universitytoolbox.core.common.result.AppResult
 import io.github.onprs.universitytoolbox.core.common.result.DomainError
 import io.github.onprs.universitytoolbox.core.common.time.TimeProvider
 import io.github.onprs.universitytoolbox.core.license.api.LicenseCoordinator
@@ -9,15 +8,15 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.api.CHAOXING_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingAccountDao
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingAccountEntity
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingAuditSink
-import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingCourseDao
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingSignRecordDao
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingSignRecordEntity
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.NoOpChaoxingAuditSink
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingActiveDetail
-import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingRemoteDataSource
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingEndpointConfig
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.device.ChaoxingDeviceIdentityHelper
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.ratelimit.ChaoxingRateLimitCoordinator
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignAccountIdentity
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignEnvironmentProbe
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignExecutionRequest
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignExecutionResult
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignStrategyDispatcher
@@ -39,10 +38,18 @@ data class AccountSignReport(
  */
 data class BatchSignSummary(val activeId: Long, val reports: List<AccountSignReport>)
 
+/** 单账号签到及其重试后的最终账号快照。 */
+private data class RecoveryOutcome(
+    val result: SignExecutionResult,
+    val account: ChaoxingAccountEntity,
+    val environment: SignEnvironmentProbe?,
+)
+
 /**
  * 多账号批量签到与风控限流协调器。
  * - 按 `LicenseCoordinator` 校验工具授权及子账号并发配额；
  * - 为每个账号携带独立或统一绑定的 `deviceCode` 与专属客户端 `User-Agent`；
+ * - 全部账号统一使用各自活动详情下发的真实班级，避免缓存陈旧造成环境错配；
  * - 对同一课程活动按顺序注入随机抖动延迟并消耗令牌桶配额；
  * - 支持在会话过期时自动重登续期重试，并持久化详细本地签到审计记录。
  */
@@ -50,9 +57,7 @@ data class BatchSignSummary(val activeId: Long, val reports: List<AccountSignRep
 @Suppress("LongParameterList")
 class MultiAccountSignCoordinator @Inject constructor(
     private val accountDao: ChaoxingAccountDao,
-    private val courseDao: ChaoxingCourseDao,
     private val signRecordDao: ChaoxingSignRecordDao,
-    private val remoteDataSource: ChaoxingRemoteDataSource,
     private val strategyDispatcher: SignStrategyDispatcher,
     private val rateLimitCoordinator: ChaoxingRateLimitCoordinator,
     private val licenseCoordinator: LicenseCoordinator,
@@ -63,6 +68,7 @@ class MultiAccountSignCoordinator @Inject constructor(
 
     /**
      * 对指定账号集合执行签到或签退（单账号时 `targetAccountIds` 仅含一个 ID）。
+     * 仅当 `accountId == prefetchedDetailAccountId` 时复用预取详情，避免把发起账号的班级套用到代签账号。
      */
     suspend fun executeForAccounts(
         targetAccountIds: List<String>,
@@ -70,6 +76,7 @@ class MultiAccountSignCoordinator @Inject constructor(
         activityTitle: String,
         request: SignExecutionRequest,
         prefetchedDetail: ChaoxingActiveDetail? = null,
+        prefetchedDetailAccountId: String? = null,
     ): BatchSignSummary {
         if (!licenseCoordinator.canAccess(CHAOXING_TOOL_ID, LicenseTier.STANDARD)) {
             val denial = SignExecutionResult.QuotaRestricted("当前授权未解锁学习通辅助功能")
@@ -109,13 +116,19 @@ class MultiAccountSignCoordinator @Inject constructor(
 
             rateLimitCoordinator.awaitAccountTurn(index)
             val readyAccount = ensureDeviceReady(account)
-            val resolvedRequest = resolveCourseContextForAccount(readyAccount, request)
-            val execResult = dispatchWithRecovery(
+            val recovery = dispatchWithRecovery(
                 account = readyAccount,
-                request = resolvedRequest,
-                prefetchedDetail = if (index == 0) prefetchedDetail else null,
+                request = request,
+                prefetchedDetail = if (accountId == prefetchedDetailAccountId) prefetchedDetail else null,
             )
-            reports += reportAndRecord(readyAccount, courseName, activityTitle, resolvedRequest, execResult)
+            reports += reportAndRecord(
+                account = recovery.account,
+                courseName = courseName,
+                activityTitle = activityTitle,
+                request = request,
+                result = recovery.result,
+                environmentProbe = recovery.environment,
+            )
         }
 
         auditSink.recordSummary(
@@ -130,53 +143,63 @@ class MultiAccountSignCoordinator @Inject constructor(
         account: ChaoxingAccountEntity,
         request: SignExecutionRequest,
         prefetchedDetail: ChaoxingActiveDetail?,
-    ): SignExecutionResult {
-        var result = strategyDispatcher.dispatch(
-            account = account.toIdentity(),
+    ): RecoveryOutcome {
+        var currentAccount = account
+        var outcome = strategyDispatcher.dispatch(
+            account = currentAccount.toIdentity(),
             request = request,
             prefetchedDetail = prefetchedDetail,
         )
-        if (result is SignExecutionResult.SessionExpired &&
+        if (outcome.result is SignExecutionResult.SessionExpired &&
             sessionBridge.repairSessionIfPossible(account.accountId)
         ) {
-            result = strategyDispatcher.dispatch(account = account.toIdentity(), request = request)
+            // 重登可能刷新机构 fid，重试前重新读取账号，避免继续用旧机构提交。
+            currentAccount = accountDao.getById(account.accountId) ?: currentAccount
+            outcome = strategyDispatcher.dispatch(account = currentAccount.toIdentity(), request = request)
         }
-        if (result is SignExecutionResult.DuplicateDeviceCode && !account.isPrimary) {
-            val rotatedCode = rotateAccountDeviceCode(account)
-            val rotatedAccount = account.copy(deviceCode = rotatedCode, isUnifiedDeviceCode = false)
-            result = strategyDispatcher.dispatch(account = rotatedAccount.toIdentity(), request = request)
+        if (outcome.result is SignExecutionResult.DuplicateDeviceCode && !currentAccount.isPrimary) {
+            val rotatedCode = rotateAccountDeviceCode(currentAccount)
+            currentAccount = currentAccount.copy(deviceCode = rotatedCode, isUnifiedDeviceCode = false)
+            outcome = strategyDispatcher.dispatch(account = currentAccount.toIdentity(), request = request)
         }
-        if (result is SignExecutionResult.SessionExpired) {
+        if (outcome.result is SignExecutionResult.SessionExpired) {
             accountDao.updateSessionStatus(
                 accountId = account.accountId,
                 sessionStatus = ChaoxingAccountManager.SESSION_EXPIRED,
                 verifiedAtMs = timeProvider.currentTimeMillis(),
             )
         }
-        return result
+        return RecoveryOutcome(outcome.result, currentAccount, outcome.environment)
     }
 
     private suspend fun ensureDeviceReady(account: ChaoxingAccountEntity): ChaoxingAccountEntity {
-        if (account.deviceCode.isNotBlank()) {
+        if (account.deviceCode.isNotBlank() &&
+            account.clientUniqueId.isNotBlank() &&
+            account.deviceModel.isNotBlank()
+        ) {
             return account
         }
         val viaBridge = sessionBridge.ensureAccountDeviceIdentity(account)
-        if (viaBridge.deviceCode.isNotBlank()) {
+        if (viaBridge.deviceCode.isNotBlank() &&
+            viaBridge.clientUniqueId.isNotBlank() &&
+            viaBridge.deviceModel.isNotBlank()
+        ) {
             return viaBridge
         }
-        val generatedCode = ChaoxingDeviceIdentityHelper.generateRandomDeviceCode()
+        val code = account.deviceCode.ifBlank { ChaoxingDeviceIdentityHelper.generateRandomDeviceCode() }
         val uniqueId = account.clientUniqueId.ifBlank { ChaoxingDeviceIdentityHelper.generateUniqueId() }
         val model = account.deviceModel.ifBlank { ChaoxingDeviceIdentityHelper.randomMainstreamDeviceModel() }
+        val isUnified = account.deviceCode.isNotBlank() && account.isUnifiedDeviceCode
         accountDao.updateDeviceIdentity(
             accountId = account.accountId,
-            deviceCode = generatedCode,
-            isUnified = false,
+            deviceCode = code,
+            isUnified = isUnified,
             uniqueId = uniqueId,
             deviceModel = model,
         )
         return account.copy(
-            deviceCode = generatedCode,
-            isUnifiedDeviceCode = false,
+            deviceCode = code,
+            isUnifiedDeviceCode = isUnified,
             clientUniqueId = uniqueId,
             deviceModel = model,
         )
@@ -200,38 +223,13 @@ class MultiAccountSignCoordinator @Inject constructor(
         return rotated
     }
 
-    private suspend fun resolveCourseContextForAccount(
-        account: ChaoxingAccountEntity,
-        baseRequest: SignExecutionRequest,
-    ): SignExecutionRequest {
-        if (account.isPrimary) {
-            return baseRequest
-        }
-        val cachedCourses = courseDao.getByAccount(account.accountId)
-        val matched = cachedCourses.firstOrNull { it.courseId == baseRequest.courseId }
-            ?: run {
-                val fetched = remoteDataSource.fetchCourses(account.accountId)
-                if (fetched is AppResult.Success) {
-                    fetched.data.firstOrNull { it.courseId == baseRequest.courseId }
-                        ?.let { course ->
-                            return baseRequest.copy(clazzId = course.clazzId)
-                        }
-                }
-                null
-            }
-        return if (matched != null) {
-            baseRequest.copy(clazzId = matched.clazzId)
-        } else {
-            baseRequest
-        }
-    }
-
     private suspend fun reportAndRecord(
         account: ChaoxingAccountEntity,
         courseName: String,
         activityTitle: String,
         request: SignExecutionRequest,
         result: SignExecutionResult,
+        environmentProbe: SignEnvironmentProbe? = null,
     ): AccountSignReport {
         val (outcomeCode, outcomeMessage) = result.toRecordSummary()
         signRecordDao.insert(
@@ -240,13 +238,14 @@ class MultiAccountSignCoordinator @Inject constructor(
                 maskedAccount = account.maskedAccount,
                 courseId = request.courseId,
                 courseName = courseName,
-                clazzId = request.clazzId,
+                clazzId = environmentProbe?.appliedClazzId ?: request.clazzId,
                 activeId = request.activeId,
                 activityTitle = activityTitle,
-                signType = resolveSignTypeLabel(request),
+                signType = environmentProbe?.detailSignType ?: resolveSignTypeLabel(request),
                 outcome = outcomeCode,
                 message = outcomeMessage,
                 timestampMs = timeProvider.currentTimeMillis(),
+                environmentSnapshot = formatEnvironmentSnapshot(account, environmentProbe),
             ),
         )
         return AccountSignReport(
@@ -257,6 +256,43 @@ class MultiAccountSignCoordinator @Inject constructor(
         )
     }
 
+    /** 组装可直接写入本地审计记录的环境快照，仅保存本地可读的标识字段。 */
+    private fun formatEnvironmentSnapshot(account: ChaoxingAccountEntity, probe: SignEnvironmentProbe?): String? {
+        if (probe == null) {
+            return null
+        }
+        val userAgent = account.resolveClientUserAgent()
+            ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT
+        return listOf(
+            "uid=${probe.accountUid}",
+            "fid=${probe.accountFid}",
+            "deviceCode=${account.deviceCode}",
+            "isUnifiedDeviceCode=${account.isUnifiedDeviceCode}",
+            "userAgent=$userAgent",
+            "activeId=${probe.activeId}",
+            "courseId=${probe.requestCourseId}",
+            "requestedClazzId=${probe.requestedClazzId}",
+            "detailClazzId=${probe.detailClazzId}",
+            "appliedClazzId=${probe.appliedClazzId}",
+            "usedPrefetchedDetail=${probe.usedPrefetchedDetail}",
+            "signType=${probe.detailSignType}",
+            "preSignActiveId=${probe.preSignActiveId ?: ""}",
+            "preSignClassId=${probe.preSignClassId ?: ""}",
+            "preSignCourseId=${probe.preSignCourseId ?: ""}",
+            "preSignPuid=${probe.preSignPuid ?: ""}",
+            "preSignFid=${probe.preSignFid.orEmpty()}",
+            "preSignActiveStatus=${probe.preSignActiveStatus ?: ""}",
+            "preSignStatusHint=${probe.preSignStatusHint.orEmpty().replace('\n', ' ').replace('\r', ' ')}",
+        ).joinToString(separator = "\n")
+    }
+
+    private fun ChaoxingAccountEntity.resolveClientUserAgent(): String? =
+        if (clientUniqueId.isNotBlank() && deviceModel.isNotBlank()) {
+            ChaoxingDeviceIdentityHelper.buildClientUserAgent(deviceModel, clientUniqueId)
+        } else {
+            null
+        }
+
     private fun resolveSignTypeLabel(request: SignExecutionRequest): String = when {
         !request.enc.isNullOrBlank() || !request.rawQrContent.isNullOrBlank() -> "QR_CODE"
         request.photoBytes != null || !request.preUploadedObjectId.isNullOrBlank() -> "PHOTO"
@@ -265,22 +301,15 @@ class MultiAccountSignCoordinator @Inject constructor(
         else -> "NORMAL"
     }
 
-    private fun ChaoxingAccountEntity.toIdentity(): SignAccountIdentity {
-        val ua = if (deviceModel.isNotBlank() || clientUniqueId.isNotBlank()) {
-            ChaoxingDeviceIdentityHelper.buildClientUserAgent(deviceModel, clientUniqueId)
-        } else {
-            null
-        }
-        return SignAccountIdentity(
-            accountId = accountId,
-            uid = uid,
-            fid = fid,
-            maskedAccount = maskedAccount,
-            displayName = displayName,
-            deviceCode = deviceCode,
-            clientUserAgent = ua,
-        )
-    }
+    private fun ChaoxingAccountEntity.toIdentity(): SignAccountIdentity = SignAccountIdentity(
+        accountId = accountId,
+        uid = uid,
+        fid = fid,
+        maskedAccount = maskedAccount,
+        displayName = displayName,
+        deviceCode = deviceCode,
+        clientUserAgent = resolveClientUserAgent(),
+    )
 
     private fun SignExecutionResult.toRecordSummary(): Pair<String, String> = when (this) {
         is SignExecutionResult.Success -> "SUCCESS" to message

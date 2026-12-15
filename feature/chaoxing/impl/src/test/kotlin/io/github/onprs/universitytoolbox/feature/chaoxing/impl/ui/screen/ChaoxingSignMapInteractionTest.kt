@@ -204,9 +204,7 @@ class ChaoxingSignMapInteractionTest {
         )
         signCoordinator = MultiAccountSignCoordinator(
             accountDao = database.accountDao(),
-            courseDao = database.courseDao(),
             signRecordDao = database.signRecordDao(),
-            remoteDataSource = remote,
             strategyDispatcher = strategyDispatcher,
             rateLimitCoordinator = limiter,
             licenseCoordinator = licenseCoordinator,

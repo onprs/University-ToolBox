@@ -125,7 +125,7 @@ abstract class ChaoxingModule {
             klass = ChaoxingDatabase::class.java,
             name = ChaoxingDatabase.DATABASE_NAME,
         )
-            .addMigrations(ChaoxingDatabase.MIGRATION_1_2)
+            .addMigrations(ChaoxingDatabase.MIGRATION_1_2, ChaoxingDatabase.MIGRATION_2_3)
             .build()
 
         @Provides
