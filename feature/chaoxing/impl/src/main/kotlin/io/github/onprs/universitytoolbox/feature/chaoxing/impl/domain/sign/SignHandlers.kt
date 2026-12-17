@@ -2,20 +2,40 @@ package io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign
 
 import io.github.onprs.universitytoolbox.core.common.result.AppResult
 import io.github.onprs.universitytoolbox.core.common.result.DomainError
+import io.github.onprs.universitytoolbox.core.common.time.TimeProvider
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingActiveDetail
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingActivityStatus
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingEndpointConfig
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingPreSignPageInfo
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingQrParser
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingQrPayload
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingRemoteDataSource
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingSignType
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.StuSignSubmitParams
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.CoordinateConverter
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonObject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /** 预加载页报告的活动状态：已结束。 */
 private const val PRE_SIGN_ACTIVITY_ENDED = 2
+
+/** 移动端预加载页 JS `signstatus` / `primaryAttend.status` 对应的已签状态集合（已签/代签/补签/迟到）。 */
+private val SIGNED_PRE_SIGN_STATUSES = setOf(1, 2, 3, 9)
+
+/** 预加载环境预热缓存默认有效期（毫秒）：覆盖举机扫码到提交的窗口，避免陈旧状态。 */
+private const val WARM_UP_TTL_MS = 45_000L
+
+/** 百度定位防作弊默认无伪造标记。 */
+private const val DEFAULT_VP_PROBABILITY = "-1"
+private const val DEFAULT_VP_STRATEGY = ""
+private const val MOCK_DATA_STRATEGY_NONE = 0
+private const val MOCK_DATA_PROBABILITY_NONE = -1
 
 /**
  * 普通点击签到及无拍照要求签退策略处理器。
@@ -55,11 +75,14 @@ class NormalSignActionHandler @Inject constructor(private val remoteDataSource: 
             account = account,
             params = StuSignSubmitParams(
                 activeId = detail.activeId,
+                courseId = request.courseId,
+                clazzId = request.clazzId,
                 uid = account.uid,
                 fid = account.fid,
                 displayName = account.displayName,
+                enc2 = request.captchaEnc2,
                 validate = request.captchaValidate,
-            ).withOptionalLocation(detail, request),
+            ).withOptionalLocation(detail, request, includeOuterAddressAndTiJiao = true),
         )
     }
 }
@@ -116,12 +139,15 @@ class PhotoSignActionHandler @Inject constructor(private val remoteDataSource: C
             account = account,
             params = StuSignSubmitParams(
                 activeId = detail.activeId,
+                courseId = request.courseId,
+                clazzId = request.clazzId,
                 uid = account.uid,
                 fid = account.fid,
                 displayName = account.displayName,
                 objectId = objectId,
+                enc2 = request.captchaEnc2,
                 validate = request.captchaValidate,
-            ).withOptionalLocation(detail, request),
+            ).withOptionalLocation(detail, request, includeOuterAddressAndTiJiao = true),
         )
     }
 
@@ -153,6 +179,7 @@ class PhotoSignActionHandler @Inject constructor(private val remoteDataSource: C
 
 /**
  * 二维码扫码签到策略处理器（对接 `:core:scanner` 扫描结果或跳转 URL）。
+ * 外层 `latitude`/`longitude` 固定提交 `"-1"`，开启位置范围校验时通过 `location` 与 `locationResult` JSON 传坐标。
  */
 class QrCodeSignActionHandler @Inject constructor(private val remoteDataSource: ChaoxingRemoteDataSource) :
     SignActionHandler {
@@ -162,16 +189,20 @@ class QrCodeSignActionHandler @Inject constructor(private val remoteDataSource: 
         detail: ChaoxingActiveDetail,
         request: SignExecutionRequest,
     ): SignExecutionResult? {
+        val rawQr = request.rawQrContent?.trim().orEmpty()
+        val parsed = rawQr.takeIf { it.isNotEmpty() }?.let(ChaoxingQrParser::parse)
+        val activityMismatch = validateQrActivityMatch(parsed?.activeId, detail.activeId)
+        if (activityMismatch != null) {
+            return activityMismatch
+        }
         if (request.enc.isNullOrBlank()) {
-            val rawQr = request.rawQrContent?.trim().orEmpty()
             if (rawQr.isEmpty()) {
                 return SignExecutionResult.RequiresExtraInput(
                     missingField = SignMissingField.QR_CODE_ENC,
                     message = "请先扫描课堂展示的签到二维码",
                 )
             }
-            val recognizable = ChaoxingQrParser.parse(rawQr) != null || rawQr.toHttpUrlOrNull() != null
-            if (!recognizable) {
+            if (parsed == null && rawQr.toHttpUrlOrNull() == null) {
                 return SignExecutionResult.Rejected("无法识别的签到二维码内容，请重新扫描")
             }
         }
@@ -183,7 +214,7 @@ class QrCodeSignActionHandler @Inject constructor(private val remoteDataSource: 
         detail: ChaoxingActiveDetail,
         request: SignExecutionRequest,
     ): SignExecutionResult {
-        val resolvedEnc = when (val encRes = resolveQrEnc(account, request)) {
+        val resolved = when (val encRes = resolveQrPayload(account, request)) {
             is AppResult.Success -> encRes.data
             is AppResult.Failure -> return encRes.error.toSignFailure()
         } ?: return SignExecutionResult.RequiresExtraInput(
@@ -191,9 +222,10 @@ class QrCodeSignActionHandler @Inject constructor(private val remoteDataSource: 
             message = "请先扫描课堂展示的签到二维码",
         )
 
-        val missingLoc = ensureOptionalLocationPresent(detail, request, "该二维码签到要求位置范围校验，请先选择签到地点")
-        if (missingLoc != null) {
-            return missingLoc
+        val precheckError = validateQrActivityMatch(resolved.activeId, detail.activeId)
+            ?: ensureOptionalLocationPresent(detail, request, "该二维码签到要求位置范围校验，请先选择签到地点")
+        if (precheckError != null) {
+            return precheckError
         }
 
         return submitAndMap(
@@ -201,24 +233,51 @@ class QrCodeSignActionHandler @Inject constructor(private val remoteDataSource: 
             account = account,
             params = StuSignSubmitParams(
                 activeId = detail.activeId,
+                courseId = request.courseId,
+                clazzId = request.clazzId,
                 uid = account.uid,
                 fid = account.fid,
                 displayName = account.displayName,
-                enc = resolvedEnc,
+                latitude = "-1",
+                longitude = "-1",
+                enc = resolved.enc,
+                enc2 = request.captchaEnc2,
+                vpProbability = DEFAULT_VP_PROBABILITY,
+                vpStrategy = DEFAULT_VP_STRATEGY,
                 validate = request.captchaValidate,
-            ).withOptionalLocation(detail, request),
+            ).withQrLocation(detail, request),
         )
     }
 
-    private suspend fun resolveQrEnc(account: SignAccountIdentity, request: SignExecutionRequest): AppResult<String?> {
-        val directEnc = request.enc?.takeIf { it.isNotBlank() }
-        if (directEnc != null) {
-            return AppResult.Success(directEnc)
+    private fun validateQrActivityMatch(qrActiveId: Long?, targetActiveId: Long): SignExecutionResult? =
+        if (qrActiveId != null && qrActiveId > 0L && qrActiveId != targetActiveId) {
+            SignExecutionResult.Rejected("扫描的二维码不属于当前签到活动，请核对后重新扫描")
+        } else {
+            null
         }
-        val rawQr = request.rawQrContent?.takeIf { it.isNotBlank() } ?: return AppResult.Success(null)
-        val directParsed = ChaoxingQrParser.parse(rawQr)?.enc
-        if (directParsed != null) {
-            return AppResult.Success(directParsed)
+
+    private suspend fun resolveQrPayload(
+        account: SignAccountIdentity,
+        request: SignExecutionRequest,
+    ): AppResult<ChaoxingQrPayload?> {
+        val rawQr = request.rawQrContent?.trim().orEmpty()
+        val parsedDirect = rawQr.takeIf { it.isNotEmpty() }?.let(ChaoxingQrParser::parse)
+        val directEnc = request.enc?.trim()?.takeIf { it.isNotEmpty() }
+        if (directEnc != null) {
+            return AppResult.Success(
+                ChaoxingQrPayload(
+                    activeId = parsedDirect?.activeId,
+                    code = parsedDirect?.code,
+                    enc = directEnc,
+                    rawContent = rawQr,
+                ),
+            )
+        }
+        if (rawQr.isEmpty()) {
+            return AppResult.Success(null)
+        }
+        if (parsedDirect != null) {
+            return AppResult.Success(parsedDirect)
         }
         return when (
             val redirectRes = remoteDataSource.resolveQrPayload(
@@ -227,7 +286,7 @@ class QrCodeSignActionHandler @Inject constructor(private val remoteDataSource: 
                 userAgent = account.clientUserAgent,
             )
         ) {
-            is AppResult.Success -> AppResult.Success(redirectRes.data.enc)
+            is AppResult.Success -> AppResult.Success(redirectRes.data)
             is AppResult.Failure -> redirectRes
         }
     }
@@ -265,18 +324,32 @@ class LocationSignActionHandler @Inject constructor(private val remoteDataSource
             return validationError
         }
 
+        val resolvedLat = formatCoordinateSixDecimals(lat!!)
+        val resolvedLng = formatCoordinateSixDecimals(lng!!)
+        val resolvedAddress = request.address ?: detail.locationText.orEmpty()
         return submitAndMap(
             remoteDataSource = remoteDataSource,
             account = account,
             params = StuSignSubmitParams(
                 activeId = detail.activeId,
+                courseId = request.courseId,
+                clazzId = request.clazzId,
                 uid = account.uid,
                 fid = account.fid,
                 displayName = account.displayName,
-                latitude = lat.toString(),
-                longitude = lng.toString(),
-                address = request.address ?: detail.locationText.orEmpty(),
+                latitude = resolvedLat,
+                longitude = resolvedLng,
+                address = resolvedAddress,
                 ifTiJiao = "1",
+                locationResultJson = buildLocationJson(
+                    latitude = resolvedLat.toDouble(),
+                    longitude = resolvedLng.toDouble(),
+                    address = resolvedAddress,
+                    includeMockData = true,
+                ),
+                vpProbability = DEFAULT_VP_PROBABILITY,
+                vpStrategy = DEFAULT_VP_STRATEGY,
+                enc2 = request.captchaEnc2,
                 validate = request.captchaValidate,
             ),
         )
@@ -333,12 +406,15 @@ class CodeAndGestureSignActionHandler @Inject constructor(private val remoteData
             account = account,
             params = StuSignSubmitParams(
                 activeId = detail.activeId,
+                courseId = request.courseId,
+                clazzId = request.clazzId,
                 uid = account.uid,
                 fid = account.fid,
                 displayName = account.displayName,
                 signCode = code,
+                enc2 = request.captchaEnc2,
                 validate = request.captchaValidate,
-            ).withOptionalLocation(detail, request),
+            ).withOptionalLocation(detail, request, includeOuterAddressAndTiJiao = false),
         )
     }
 
@@ -360,20 +436,90 @@ class CodeAndGestureSignActionHandler @Inject constructor(private val remoteData
 }
 
 /**
- * 插件化签到策略统一调度器：负责前置详情拉取、行为验证码挂起拦截与策略匹配执行。
+ * 插件化签到策略统一调度器：负责前置详情拉取、行为验证码挂起拦截、短时效预热复用与策略匹配执行。
  */
 class SignStrategyDispatcher @Inject constructor(
     private val remoteDataSource: ChaoxingRemoteDataSource,
     private val handlers: Set<@JvmSuppressWildcards SignActionHandler>,
+    private val timeProvider: TimeProvider,
 ) {
+    constructor(
+        remoteDataSource: ChaoxingRemoteDataSource,
+        handlers: Set<@JvmSuppressWildcards SignActionHandler>,
+    ) : this(remoteDataSource, handlers, TimeProvider.System)
+
+    private val warmedEnvironments = ConcurrentHashMap<WarmUpKey, WarmedEnvironment>()
+    private val inFlightWarmUps = ConcurrentHashMap<WarmUpKey, CompletableDeferred<WarmedEnvironment?>>()
+
+    /**
+     * 为指定账号提前完成活动详情校准与 `preSign` 预加载并写入短时效缓存，
+     * 使动态二维码扫码触发后可以直接发起 `stuSignajax` 而无需额外等待往返；
+     * 同一账号同一活动的并发预热与提交自动合并，避免重复发起 `preSign`。
+     */
+    suspend fun warmUpEnvironment(
+        account: SignAccountIdentity,
+        request: SignExecutionRequest,
+        prefetchedDetail: ChaoxingActiveDetail? = null,
+    ) {
+        val key = WarmUpKey(account.accountId, request.activeId, request.courseId)
+        if (findFreshWarmUp(key) != null) {
+            return
+        }
+        val deferred = CompletableDeferred<WarmedEnvironment?>()
+        val existing = inFlightWarmUps.putIfAbsent(key, deferred)
+        if (existing != null) {
+            existing.await()
+            return
+        }
+        var warmedResult: WarmedEnvironment? = null
+        try {
+            val usablePrefetched = prefetchedDetail?.takeIf { it.activeId == request.activeId }
+            val detail = usablePrefetched ?: (
+                remoteDataSource.fetchActiveDetail(
+                    accountId = account.accountId,
+                    activeId = request.activeId,
+                    userAgent = account.clientUserAgent,
+                ) as? AppResult.Success
+                )?.data
+            if (detail != null) {
+                val resolvedRequest = request.withAccountClazzId(detail)
+                val preSign = (loadPreSign(account, resolvedRequest, detail) as? AppResult.Success)?.data
+                if (preSign != null) {
+                    warmedResult = WarmedEnvironment(
+                        detail = detail,
+                        preSign = preSign,
+                        usedPrefetchedDetail = usablePrefetched != null,
+                        warmedAtMs = timeProvider.currentTimeMillis(),
+                    )
+                    warmedEnvironments[key] = warmedResult
+                }
+            }
+        } finally {
+            deferred.complete(warmedResult)
+            inFlightWarmUps.remove(key, deferred)
+        }
+    }
+
+    /** 清理指定账号的预热缓存（如会话刷新或终态提交完成后调用）。 */
+    fun clearWarmUp(accountId: String, activeId: Long, courseId: Long) {
+        warmedEnvironments.remove(WarmUpKey(accountId, activeId, courseId))
+    }
+
     /**
      * 执行单账号签到：拉取该账号最新活动详情 -> 本地参数校验 -> 预加载并校验环境 -> 路由执行。
+     * 若命中有效预热环境或正在进行中的预热任务，则直接复用预热结果并跳过重复往返。
      */
     suspend fun dispatch(
         account: SignAccountIdentity,
         request: SignExecutionRequest,
         prefetchedDetail: ChaoxingActiveDetail? = null,
     ): SignDispatchOutcome {
+        val warmUpKey = WarmUpKey(account.accountId, request.activeId, request.courseId)
+        val warmed = findFreshWarmUp(warmUpKey) ?: inFlightWarmUps[warmUpKey]?.await()
+        if (warmed != null) {
+            return executeWithWarmedEnvironment(account, request, warmed, warmUpKey)
+        }
+
         val usablePrefetched = prefetchedDetail?.takeIf { it.activeId == request.activeId }
         val detailResult = usablePrefetched?.let { AppResult.Success(it) }
             ?: remoteDataSource.fetchActiveDetail(
@@ -392,6 +538,36 @@ class SignStrategyDispatcher @Inject constructor(
         }
     }
 
+    private suspend fun executeWithWarmedEnvironment(
+        account: SignAccountIdentity,
+        request: SignExecutionRequest,
+        warmed: WarmedEnvironment,
+        warmUpKey: WarmUpKey,
+    ): SignDispatchOutcome {
+        val detail = warmed.detail
+        val resolvedRequest = request.withAccountClazzId(detail)
+        val probe = buildEnvironmentProbe(
+            account = account,
+            originalRequest = request,
+            detail = detail,
+            appliedRequest = resolvedRequest,
+            usedPrefetchedDetail = warmed.usedPrefetchedDetail,
+            usedWarmedPreSign = true,
+        ).withPreSign(warmed.preSign)
+
+        val handler = when (val selection = selectHandler(detail, resolvedRequest)) {
+            is HandlerSelection.Rejected -> return SignDispatchOutcome(selection.result, probe)
+            is HandlerSelection.Ready -> selection.handler
+        }
+
+        val environmentRejection = validatePreSignEnvironment(warmed.preSign, account, resolvedRequest, detail)
+        val finalResult = environmentRejection ?: handler.execute(account, detail, resolvedRequest)
+        if (shouldEvictWarmUp(finalResult)) {
+            warmedEnvironments.remove(warmUpKey)
+        }
+        return SignDispatchOutcome(result = finalResult, environment = probe)
+    }
+
     private suspend fun executeWithEnvironment(
         account: SignAccountIdentity,
         request: SignExecutionRequest,
@@ -399,7 +575,14 @@ class SignStrategyDispatcher @Inject constructor(
         usedPrefetchedDetail: Boolean,
     ): SignDispatchOutcome {
         val resolvedRequest = request.withAccountClazzId(detail)
-        val baseProbe = buildEnvironmentProbe(account, request, detail, resolvedRequest, usedPrefetchedDetail)
+        val baseProbe = buildEnvironmentProbe(
+            account = account,
+            originalRequest = request,
+            detail = detail,
+            appliedRequest = resolvedRequest,
+            usedPrefetchedDetail = usedPrefetchedDetail,
+            usedWarmedPreSign = false,
+        )
 
         val handler = when (val selection = selectHandler(detail, resolvedRequest)) {
             is HandlerSelection.Rejected -> return SignDispatchOutcome(selection.result, baseProbe)
@@ -419,6 +602,26 @@ class SignStrategyDispatcher @Inject constructor(
         )
     }
 
+    private fun findFreshWarmUp(key: WarmUpKey): WarmedEnvironment? {
+        val entry = warmedEnvironments[key] ?: return null
+        val ageMs = timeProvider.currentTimeMillis() - entry.warmedAtMs
+        return if (ageMs in 0L..WARM_UP_TTL_MS) {
+            entry
+        } else {
+            warmedEnvironments.remove(key, entry)
+            null
+        }
+    }
+
+    private fun shouldEvictWarmUp(result: SignExecutionResult): Boolean = when (result) {
+        is SignExecutionResult.Success,
+        is SignExecutionResult.AlreadySigned,
+        is SignExecutionResult.SessionExpired,
+        -> true
+
+        else -> false
+    }
+
     private fun selectHandler(detail: ChaoxingActiveDetail, request: SignExecutionRequest): HandlerSelection {
         val preconditionRejection = validateDetailPreconditions(detail, request)
         if (preconditionRejection != null) {
@@ -435,6 +638,15 @@ class SignStrategyDispatcher @Inject constructor(
             HandlerSelection.Ready(handler)
         }
     }
+
+    private data class WarmUpKey(val accountId: String, val activeId: Long, val courseId: Long)
+
+    private data class WarmedEnvironment(
+        val detail: ChaoxingActiveDetail,
+        val preSign: ChaoxingPreSignPageInfo,
+        val usedPrefetchedDetail: Boolean,
+        val warmedAtMs: Long,
+    )
 
     private sealed interface HandlerSelection {
         data class Ready(val handler: SignActionHandler) : HandlerSelection
@@ -465,16 +677,21 @@ class SignStrategyDispatcher @Inject constructor(
         ?: validatePreSignIdentity(info, account, request, detail)
 
     /**
-     * 活动终态以页面结构化 `activeStatus` 为准；已签仅采信强提示，且签退活动必须在提交后由服务端判定。
+     * 综合移动端真实页面特征（无权、已截止、`signstatus`/`primaryAttend.status`）与 PC 隐藏域判定终态；
+     * 签退活动不在预加载阶段提前拦截已签，交由提交后由服务端判定。
      */
     private fun validatePreSignStatus(info: ChaoxingPreSignPageInfo, isSignOut: Boolean): SignExecutionResult? {
-        if (info.activeStatus == PRE_SIGN_ACTIVITY_ENDED) {
+        if (info.hasNoPermission) {
+            return SignExecutionResult.Rejected("该账号无权参与本次签到，请确认已加入当前课程班级")
+        }
+        if (info.activeStatus == PRE_SIGN_ACTIVITY_ENDED || info.isExpiredPage) {
             return SignExecutionResult.Rejected("签到活动已结束")
         }
         val statusHint = info.statusHint.orEmpty()
         val explicitSigned = statusHint.contains("您已签到") || statusHint.contains("已签到过了")
-        if (!isSignOut && explicitSigned) {
-            return SignExecutionResult.AlreadySigned(statusHint)
+        val structuredSigned = info.attendStatus != null && info.attendStatus in SIGNED_PRE_SIGN_STATUSES
+        if (!isSignOut && (explicitSigned || structuredSigned)) {
+            return SignExecutionResult.AlreadySigned(statusHint.ifBlank { "您已签到" })
         }
         return null
     }
@@ -541,6 +758,7 @@ class SignStrategyDispatcher @Inject constructor(
         detail: ChaoxingActiveDetail,
         appliedRequest: SignExecutionRequest,
         usedPrefetchedDetail: Boolean,
+        usedWarmedPreSign: Boolean,
     ): SignEnvironmentProbe = SignEnvironmentProbe(
         activeId = detail.activeId,
         accountUid = account.uid,
@@ -551,6 +769,7 @@ class SignStrategyDispatcher @Inject constructor(
         appliedClazzId = appliedRequest.clazzId,
         detailSignType = detail.signType.name,
         usedPrefetchedDetail = usedPrefetchedDetail,
+        usedWarmedPreSign = usedWarmedPreSign,
     )
 
     private fun validateDetailPreconditions(
@@ -589,6 +808,9 @@ private fun SignEnvironmentProbe.withPreSign(info: ChaoxingPreSignPageInfo): Sig
     preSignFid = info.fid,
     preSignStatusHint = info.statusHint,
     preSignActiveStatus = info.activeStatus,
+    preSignAttendStatus = info.attendStatus,
+    preSignExpired = info.isExpiredPage,
+    preSignNoPermission = info.hasNoPermission,
 )
 
 private fun ensureOptionalLocationPresent(
@@ -623,23 +845,68 @@ private fun validateSignCoordinates(
     else -> null
 }
 
-private fun StuSignSubmitParams.withOptionalLocation(
+/**
+ * 二维码叠加位置签到专用：外层 `latitude`/`longitude` 保持 `"-1"`，
+ * 真实坐标与地址通过 `location` 与 `locationResult` JSON 双字段上送。
+ */
+private fun StuSignSubmitParams.withQrLocation(
     detail: ChaoxingActiveDetail,
     request: SignExecutionRequest,
 ): StuSignSubmitParams {
     val lat = request.latitude
     val lng = request.longitude
-    return if (CoordinateConverter.isValidTargetCoordinate(lat, lng)) {
-        copy(
-            latitude = lat.toString(),
-            longitude = lng.toString(),
-            address = request.address ?: detail.locationText.orEmpty(),
-            ifTiJiao = "1",
-        )
-    } else {
-        this
+    if (!CoordinateConverter.isValidTargetCoordinate(lat, lng)) {
+        return this
     }
+    val formattedLat = formatCoordinateSixDecimals(lat!!).toDouble()
+    val formattedLng = formatCoordinateSixDecimals(lng!!).toDouble()
+    val resolvedAddress = request.address ?: detail.locationText.orEmpty()
+    return copy(
+        locationJson = buildLocationJson(formattedLat, formattedLng, resolvedAddress, includeMockData = false),
+        locationResultJson = buildLocationJson(formattedLat, formattedLng, resolvedAddress, includeMockData = true),
+    )
 }
+
+private fun StuSignSubmitParams.withOptionalLocation(
+    detail: ChaoxingActiveDetail,
+    request: SignExecutionRequest,
+    includeOuterAddressAndTiJiao: Boolean,
+): StuSignSubmitParams {
+    val lat = request.latitude
+    val lng = request.longitude
+    if (!CoordinateConverter.isValidTargetCoordinate(lat, lng)) {
+        return this
+    }
+    val latStr = formatCoordinateSixDecimals(lat!!)
+    val lngStr = formatCoordinateSixDecimals(lng!!)
+    val latValue = latStr.toDouble()
+    val lngValue = lngStr.toDouble()
+    val resolvedAddress = request.address ?: detail.locationText.orEmpty()
+    return copy(
+        latitude = latStr,
+        longitude = lngStr,
+        address = if (includeOuterAddressAndTiJiao) resolvedAddress else address,
+        ifTiJiao = if (includeOuterAddressAndTiJiao) "1" else ifTiJiao,
+        locationJson = buildLocationJson(latValue, lngValue, resolvedAddress, includeMockData = false),
+        locationResultJson = buildLocationJson(latValue, lngValue, resolvedAddress, includeMockData = true),
+    )
+}
+
+private fun formatCoordinateSixDecimals(value: Double): String = String.format(Locale.US, "%.6f", value)
+
+private fun buildLocationJson(latitude: Double, longitude: Double, address: String, includeMockData: Boolean): String =
+    buildJsonObject {
+        put("result", 1)
+        put("latitude", latitude)
+        put("longitude", longitude)
+        put("address", address)
+        if (includeMockData) {
+            putJsonObject("mockData") {
+                put("strategy", MOCK_DATA_STRATEGY_NONE)
+                put("probability", MOCK_DATA_PROBABILITY_NONE)
+            }
+        }
+    }.toString()
 
 private suspend fun submitAndMap(
     remoteDataSource: ChaoxingRemoteDataSource,

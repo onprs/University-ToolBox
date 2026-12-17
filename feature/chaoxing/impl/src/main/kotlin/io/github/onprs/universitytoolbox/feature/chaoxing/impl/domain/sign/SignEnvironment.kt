@@ -14,12 +14,16 @@ data class SignEnvironmentProbe(
     val appliedClazzId: Long,
     val detailSignType: String,
     val usedPrefetchedDetail: Boolean,
+    val usedWarmedPreSign: Boolean = false,
     val preSignClassId: Long? = null,
     val preSignCourseId: Long? = null,
     val preSignPuid: Long? = null,
     val preSignFid: String? = null,
     val preSignStatusHint: String? = null,
     val preSignActiveStatus: Int? = null,
+    val preSignAttendStatus: Int? = null,
+    val preSignExpired: Boolean = false,
+    val preSignNoPermission: Boolean = false,
 )
 
 /**

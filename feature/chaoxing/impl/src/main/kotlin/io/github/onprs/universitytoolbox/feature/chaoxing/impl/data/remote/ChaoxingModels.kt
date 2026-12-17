@@ -264,7 +264,7 @@ sealed interface ChaoxingSignRawOutcome {
 
     data class AlreadySigned(val message: String) : ChaoxingSignRawOutcome
 
-    data class RequiresCaptcha(val message: String) : ChaoxingSignRawOutcome
+    data class RequiresCaptcha(val message: String, val enc2: String? = null) : ChaoxingSignRawOutcome
 
     data class QrExpired(val message: String) : ChaoxingSignRawOutcome
 
@@ -330,11 +330,16 @@ object ChaoxingQrParser {
 
     private fun parseSigninPairs(queryPart: String, rawContent: String): ChaoxingQrPayload? {
         val params = LinkedHashMap<String, String>()
-        queryPart.split('&').forEach { segment ->
+        // 部分超星客户端二维码在 SIGNIN 参数末尾附带 `-<扩展段>`，须先截断避免污染 enc 值。
+        val cleanedQuery = queryPart.substringBefore('-')
+        cleanedQuery.split('&').forEach { segment ->
             val index = segment.indexOf('=')
             if (index > 0) {
                 val key = segment.substring(0, index).trim().lowercase()
-                val value = URLDecoder.decode(segment.substring(index + 1).trim(), StandardCharsets.UTF_8)
+                val rawValue = segment.substring(index + 1).trim()
+                val value = runCatching {
+                    URLDecoder.decode(rawValue, StandardCharsets.UTF_8)
+                }.getOrDefault(rawValue).trim()
                 params[key] = value
             }
         }
@@ -360,12 +365,19 @@ object ChaoxingSignResponseParser {
     private const val PHOTO_ERROR_CODE = "photoAuthError_PCR007"
     private const val CODE_ERROR_MARKER = "90002"
     private const val LOCATION_ERROR_PREFIX = "errorLocation"
+    private const val FAIL_NEED_QRCODE = "fail-need-qrcode"
+    private const val LATE_OR_ENDED_TOKEN = "success2"
+    private const val VALIDATE_TOKEN_PREFIX = "validate_"
 
     private data class OutcomeRule(val matches: (String) -> Boolean, val factory: (String) -> ChaoxingSignRawOutcome)
 
     private val outcomeRules: List<OutcomeRule> = listOf(
         OutcomeRule(
-            matches = { text -> text.startsWith("success", ignoreCase = true) || text.contains("签到成功") },
+            matches = { text -> text.equals(LATE_OR_ENDED_TOKEN, ignoreCase = true) },
+            factory = { ChaoxingSignRawOutcome.Ended("迟到或签到已结束") },
+        ),
+        OutcomeRule(
+            matches = { text -> text.equals("success", ignoreCase = true) || text.contains("签到成功") },
             factory = { text -> ChaoxingSignRawOutcome.Success(text.ifEmpty { "签到成功" }) },
         ),
         OutcomeRule(
@@ -377,8 +389,17 @@ object ChaoxingSignResponseParser {
             factory = { text -> ChaoxingSignRawOutcome.PhotoAuthError(text) },
         ),
         OutcomeRule(
-            matches = { text -> text.contains("重新扫描") },
-            factory = { text -> ChaoxingSignRawOutcome.QrExpired(text) },
+            matches = { text ->
+                text.equals(FAIL_NEED_QRCODE, ignoreCase = true) || text.contains("重新扫描")
+            },
+            factory = { text ->
+                val message = if (text.equals(FAIL_NEED_QRCODE, ignoreCase = true)) {
+                    "签到二维码无效或已过期，请重新扫描"
+                } else {
+                    text
+                }
+                ChaoxingSignRawOutcome.QrExpired(message)
+            },
         ),
         OutcomeRule(
             matches = { text ->
@@ -395,7 +416,11 @@ object ChaoxingSignResponseParser {
             factory = { text ->
                 val formatted = if (text.startsWith(LOCATION_ERROR_PREFIX, ignoreCase = true)) {
                     val distance = text.substringAfter('_', "").trim()
-                    if (distance.isNotEmpty()) "超出指定签到范围（距离约 ${distance}米）" else "超出指定签到范围"
+                    if (distance.isNotEmpty()) {
+                        "超出指定签到范围（距离约 ${distance}米）"
+                    } else {
+                        "位置信息校验未通过，请重新确认签到坐标"
+                    }
                 } else {
                     text
                 }
@@ -412,7 +437,14 @@ object ChaoxingSignResponseParser {
         ),
         OutcomeRule(
             matches = { text -> text.contains("validate", ignoreCase = true) || text.contains("验证码") },
-            factory = { text -> ChaoxingSignRawOutcome.RequiresCaptcha(text) },
+            factory = { text ->
+                val enc2 = if (text.startsWith(VALIDATE_TOKEN_PREFIX, ignoreCase = true)) {
+                    text.substring(VALIDATE_TOKEN_PREFIX.length).trim().takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                ChaoxingSignRawOutcome.RequiresCaptcha(message = text, enc2 = enc2)
+            },
         ),
         OutcomeRule(
             matches = { text ->

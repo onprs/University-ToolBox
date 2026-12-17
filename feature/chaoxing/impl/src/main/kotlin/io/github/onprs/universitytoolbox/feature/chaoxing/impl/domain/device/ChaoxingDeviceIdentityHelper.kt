@@ -107,7 +107,8 @@ object ChaoxingDeviceIdentityHelper {
     fun randomMainstreamDeviceModel(): String = MAINSTREAM_MODELS.random()
 
     /**
-     * 构造带 `schild` 校验摘要的超星官方客户端格式 `User-Agent`，确保各绑定账号会话指纹隔离稳定。
+     * 构造带 `schild` 校验摘要的超星官方 Android WebView 客户端 `User-Agent`，
+     * 确保各绑定账号的 `preSign` 与 `stuSignajax` 请求指纹与官方客户端形态一致且隔离稳定。
      */
     fun buildClientUserAgent(deviceModel: String, uniqueId: String): String {
         val safeModel = deviceModel
@@ -116,9 +117,10 @@ object ChaoxingDeviceIdentityHelper {
             .ifBlank { "Android" }
         val safeUniqueId = uniqueId.trim().ifBlank { generateUniqueId() }
         val osRelease = Build.VERSION.RELEASE?.takeIf { it.isNotBlank() } ?: "14"
-        val httpAgent = "Dalvik/2.1.0 (Linux; U; Android $osRelease; $safeModel Build/UP1A.231005.007)"
+        val httpAgent = "Mozilla/5.0 (Linux; Android $osRelease; $safeModel Build/UP1A.231005.007; wv) " +
+            "AppleWebKit/537.36 (KHTML, like Gecko) Version/4.0 Chrome/126.0.0.0 Mobile Safari/537.36"
         val core = "(device:$safeModel) Language/zh_CN com.chaoxing.mobile/" +
-            "ChaoXingStudy_3_6.7.5_android_phone_10941_275 (@Kalimdor)_$safeUniqueId"
+            "ChaoXingStudy_3_6.7.5_android_phone_10941_314 (@Kalimdor)_$safeUniqueId"
         val schildInput = "(schild:$UA_SCHILD_SALT) $core"
         val schildHex = md5Hex(schildInput.toByteArray(StandardCharsets.UTF_8))
         return "$httpAgent (schild:$schildHex) $core"

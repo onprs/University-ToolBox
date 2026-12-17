@@ -537,45 +537,61 @@
 在实际提交签到前，官方客户端通常先访问预加载页面以完成页面状态检查或服务端上下文准备：
 
 1. **移动端 H5 预加载**：`GET https://mobilelearn.chaoxing.com/newsign/preSign`
-   - Query 参数：`courseId`、`classId`、`activePrimaryId`（即 `activeId`）、`general=1`、`sys=1`、`ls=1`、`appType=15`、`tid=`、`uid`、`ut=s`
-   - 响应：HTTP `200 text/html`，已签或已结束时直接渲染签到结果与状态图标/时间戳。
-   - 请求头 `User-Agent` 必须与后续 `stuSignajax` 使用同一账号客户端指纹；预加载页面回传的 `classId`/`courseId`/`puid` 应与本次提交的账号、课程、班级一致，否则服务端会判定签到环境不符。客户端在策略调度阶段先预加载并校验这些字段，校验不通过即中止提交（上述隐藏域字段名尚未在真实移动端页面实测复核）。
+   - Query 参数：`courseId`、`classId`、`activePrimaryId`（即 `activeId`）、`general=1`、`sys=1`、`ls=1`、`appType=15`、`tid=`、`uid`、`ut=s`、`isTeacherViewOpen=0`
+   - 响应：HTTP `200 text/html`。实测移动端页面不含 PC 端 `#activeId`/`#classId` 等隐藏表单域，而是通过页面文本与内联脚本表达状态：
+     - 活动截止：`#statuscontent` 含 `"已过教师设置的截止时间"` / `"下次早点哦"`；
+     - 无权限或未加入班级：响应正文含 `"校验失败，未查询到活动数据"`；
+     - 已签状态：脚本变量 `signstatus = <N>` 或 `"primaryAttend":{"status":<N>}`（`1` 已签、`2` 代签、`3` 补签、`9` 迟到）。
+   - 请求头 `User-Agent` 须与后续 `stuSignajax` 保持同一账号 WebView 客户端指纹。
 2. **PC Web 端预加载**：`GET https://mobilelearn.chaoxing.com/widget/sign/pcStuSignController/preSign`
    - Query 参数：`activeId`、`classId`、`fid`、`courseId`
    - 响应：HTTP `200 text/html`，包含隐藏字段 `#activeId`、`#activeStatus`、`#courseId`、`#classId`、`#puid`、`#createUid`、`#fid`。
 
-### 6.3 签到与签退提交主端点：`GET https://mobilelearn.chaoxing.com/pptSign/stuSignajax`
+### 6.3 签到与签退提交主端点：`POST https://mobilelearn.chaoxing.com/pptSign/stuSignajax`
 
-> **合规探测边界说明**：为避免对真实课堂造成数据污染，本规范中针对 `stuSignajax` 的参数验证仅在已结束（`status=2`）且当前账号已留存签到状态（`userStatus=1`）的历史活动上探测只读校验分支；**未对进行中课堂提交任何真实写入请求**。
+> **合规探测边界说明**：为避免对真实课堂造成数据污染，本规范中针对 `stuSignajax` 的参数验证仅在已结束（`status=2`）且当前账号已留存签到状态（`userStatus=1`）的历史活动与官方已签记录上核对；**未对进行中课堂提交任何真实写入请求**。
 
-- **请求方法**：`GET`
+- **请求方法**：`POST`（`Content-Type: application/x-www-form-urlencoded; charset=UTF-8`）
+- **必备请求头**：
+  - `User-Agent`：账号专属官方 Android WebView 客户端指纹（含 `Mozilla/5.0 (...; wv) AppleWebKit/537.36 ... (schild:<md5>) (device:<model>) Language/zh_CN com.chaoxing.mobile/ChaoXingStudy_... (@Kalimdor)_<uniqueId>`，与 `preSign` 保持一致）
+  - `Referer`：本次账号对应的 `https://mobilelearn.chaoxing.com/newsign/preSign?...` 完整 URL
+  - `Origin`：`https://mobilelearn.chaoxing.com`
+  - `X-Requested-With`：`XMLHttpRequest`
 - **鉴权**：携带 `.chaoxing.com` 登录态 Cookie。
 - **响应格式**：HTTP `200`，`Content-Type: text/html;charset=UTF-8`，响应体为**纯文本状态串**（非 JSON）。
-- **公共及各场景 Query 参数**：
+- **公共及各场景表单参数**：
 
 | 参数名 | 适用类型 | 说明 | 实测观测证据 |
 | :--- | :--- | :--- | :--- |
 | `activeId` | 全部 | 签到/签退活动 ID（`activeType=2` 或 `74` 均使用本接口） | 缺省或不存在返回 HTTP `500`；`74_0_2` 实测走此端点触发拍照校验 |
+| `courseId` | 全部 | 所属课程 ID | 与 `preSign` 上下文对齐 |
 | `uid` | 全部 | 当前用户 `UID` | 身份标识参数 |
 | `fid` | 全部 | 当前用户学校 `fid` | 机构标识参数 |
 | `appType` | 全部 | 客户端类型，H5/移动端固定传 `"15"` | 来自 `newsign/preSign` 与官方探测 |
-| `name` | 全部 | 学生姓名（可传空字符串 `""` 或用户姓名） | 公共可选参数 |
+| `name` | 全部 | 学生姓名（原始明文，由表单编码一次，禁止预编码导致双重转义） | 公共参数 |
 | `clientip` | 全部 | 客户端 IP（可传空字符串 `""`） | 公共可选参数 |
-| `useragent` | 全部 | 客户端 UA，值需与请求头 `User-Agent` 完全一致（当前按账号原生客户端 UA 发送，是否需 WebView 形态待真实活动复核） | 来自官方 H5 页面内联脚本与客户端原生 UA |
-| `latitude` | 位置/通用 | 纬度字符串；非位置签到可传 `"-1"`；位置签到传真实纬度 | 在已结束位置签到中传入 `"-1"` 与 `"39.9"` 实测改变了服务端计算距离 |
-| `longitude` | 位置/通用 | 经度字符串；非位置签到可传 `"-1"`；位置签到传真实经度 | 在已结束位置签到中传入 `"-1"` 与 `"116.3"` 实测改变了服务端计算距离 |
-| `address` | 位置 | 位置文本描述 | 位置签到附加地址参数 |
-| `ifTiJiao` | 位置/通用 | 位置签到提交标识 `"1"` | 位置签到参数 |
-| `enc` | 二维码 | 二维码中的动态校验串 `enc` | 已结束二维码签到缺 `enc` 返回 `"签到失败，请重新扫描"`；错 `enc` 返回 `"签到失败，请重新扫描。"` |
+| `useragent` | 全部 | 客户端 WebView UA，与请求头 `User-Agent` 一致 | 已由真实官方 `getAttendInfo` 已签记录复核 |
+| `latitude` | 位置/通用 | 纬度（6 位小数）；普通/拍照及**二维码签到外层固定传 `"-1"`** | 位置签到传真实 BD-09 纬度；二维码叠加位置时外层固定 `"-1"` |
+| `longitude` | 位置/通用 | 经度（6 位小数）；普通/拍照及**二维码签到外层固定传 `"-1"`** | 位置签到传真实 BD-09 经度；二维码叠加位置时外层固定 `"-1"` |
+| `address` | 位置 | 位置文本描述 | 纯位置签到及普通/拍照叠加位置参数 |
+| `ifTiJiao` | 位置 | 位置签到提交标识 `"1"` | 纯位置签到及普通/拍照叠加位置参数；二维码签到不传 |
+| `location` | 二维码/手势/签到码+位置 | JSON 串 `{"result":1,"latitude":<lat>,"longitude":<lng>,"address":"<addr>"}` | 开启 `ifopenAddress=1` 时与 `locationResult` 成对提交 |
+| `locationResult` | 全部含位置签到 | JSON 串，在 `location` 基础上包含 `"mockData":{"strategy":0,"probability":-1}` | 位置签到及各类型叠加位置校验参数 |
+| `vpProbability` / `vpStrategy` | 位置/二维码 | 百度定位防作弊标记，默认 `"-1"` 与 `""` | 现行 H5 表单标准字段 |
+| `enc` | 二维码 | 二维码中的动态校验串 `enc`（`SIGNIN:` 格式须截断末尾 `-` 后缀） | 缺 `enc` 返回 `"签到失败，请重新扫描"` / `"fail-need-qrcode"`；失效/错误返回 `"签到失败，请重新扫描。"` |
 | `signCode` | 手势/签到码 | 手势序列或数字签到码 | 已结束手势/签到码缺 `signCode` 返回 `"签到失败[90002]"` |
 | `objectId` | 拍照 | 上传至 `pan-yz.chaoxing.com` 获得的图片 `objectId` | `ifphoto=1` 时缺省或无效返回 `"photoAuthError_PCR007"` |
-| `validate` | 验证码触发 | 行为验证码通过后回调得到的 `validate` 凭据 | 当 `ifNeedVCode=1` 或触发风控时携带 |
+| `deviceCode` | 全部 | 账号绑定的设备标识 | 多账号隔离设备码 |
+| `validate` / `enc2` | 验证码触发 | 行为验证码通过后得到的 `validate` 及首次返回 `validate_<enc2>` 携带的 `enc2` | 当 `ifNeedVCode=1` 或触发风控时携带 |
 
-- **服务端实测返回文本枚举**：
+- **服务端返回文本枚举**：
+  - `"success"`：签到成功。
+  - `"success2"`：迟到或签到已结束（非正常准时签到成功）。
   - `"您已签到过了"`：重复签到（在已结束且已签的普通签到活动上实测返回）。
-  - `"签到失败，请重新扫描"` / `"签到失败，请重新扫描。"`：二维码 `enc` 缺失、无效或已过期。
+  - `"签到失败，请重新扫描"` / `"签到失败，请重新扫描。"` / `"fail-need-qrcode"`：二维码 `enc` 缺失、无效或已过期。
   - `"签到失败[90002]"`：手势/签到码错误、参数不足或活动已不可签（实测见于 `2_3_2`、`2_5_2`）。
-  - `"距教师指定签到地点<DISTANCE>米，不在可签到范围内。"`：位置签到坐标超出 `locationRange` 范围。
+  - `"距教师指定签到地点<DISTANCE>米，不在可签到范围内。"` / `"errorLocation_<DISTANCE>"` / `"errorLocation3"`：位置坐标超出范围或位置字段缺失。
+  - `"validate"` / `"validate_<enc2>"`：触发行为验证码，二次提交须携带 `validate` 与 `enc2`。
   - `"photoAuthError_PCR007"`：拍照签到（`ifphoto=1`，含普通拍照签到及拍照签退 `activeType=74`）缺少有效 `objectId` 或图片鉴权失败。
 
 ### 6.4 辅助签到查询与校验端点

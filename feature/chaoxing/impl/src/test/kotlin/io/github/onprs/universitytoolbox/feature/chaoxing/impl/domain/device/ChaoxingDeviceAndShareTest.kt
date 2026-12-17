@@ -35,6 +35,8 @@ class ChaoxingDeviceAndShareTest {
         val uniqueId = "9f8e7d6c5b4a3210fedcba9876543210"
         val ua = ChaoxingDeviceIdentityHelper.buildClientUserAgent(model, uniqueId)
 
+        assertTrue(ua.startsWith("Mozilla/5.0 (Linux; Android "))
+        assertTrue(ua.contains("; wv)"))
         assertTrue(ua.contains("(schild:"))
         assertTrue(ua.contains("com.chaoxing.mobile"))
 

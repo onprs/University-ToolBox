@@ -11,7 +11,7 @@ import org.jsoup.nodes.Element
 data class ChaoxingLoginPageState(val needVcode: Boolean, val uuid: String?, val enc: String?)
 
 /**
- * 签到预加载页面解析结果。
+ * 签到预加载页面解析结果（同时兼容移动端 H5 状态脚本与 PC 端隐藏表单域）。
  */
 data class ChaoxingPreSignPageInfo(
     val activeId: Long?,
@@ -21,6 +21,9 @@ data class ChaoxingPreSignPageInfo(
     val puid: Long?,
     val fid: String?,
     val statusHint: String?,
+    val attendStatus: Int? = null,
+    val isExpiredPage: Boolean = false,
+    val hasNoPermission: Boolean = false,
 )
 
 /**
@@ -29,6 +32,8 @@ data class ChaoxingPreSignPageInfo(
 class ChaoxingHtmlParser @Inject constructor() {
 
     private val styleWhitespaceRegex = Regex("\\s+")
+    private val primaryAttendStatusRegex = Regex(""""primaryAttend"\s*:\s*\{[^{}]*?"status"\s*:\s*(\d+)""")
+    private val signStatusRegex = Regex("""\bsignstatus\s*=\s*(\d+)""")
 
     /**
      * 解析 `mooc2-ans/visit/courselistdata` 返回的课程卡片 HTML 片段。
@@ -117,6 +122,11 @@ class ChaoxingHtmlParser @Inject constructor() {
             ?.trim()
             ?.takeIf { it.isNotEmpty() }
 
+        val attendStatus = primaryAttendStatusRegex.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
+            ?: signStatusRegex.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
+        val isExpiredPage = html.contains("下次早点哦") || html.contains("已过教师设置的截止时间")
+        val hasNoPermission = html.contains("校验失败，未查询到活动数据")
+
         return ChaoxingPreSignPageInfo(
             activeId = hiddenVal("activeId")?.toLongOrNull(),
             activeStatus = hiddenVal("activeStatus")?.toIntOrNull(),
@@ -125,6 +135,9 @@ class ChaoxingHtmlParser @Inject constructor() {
             puid = hiddenVal("puid")?.toLongOrNull(),
             fid = hiddenVal("fid"),
             statusHint = statusHint,
+            attendStatus = attendStatus,
+            isExpiredPage = isExpiredPage,
+            hasNoPermission = hasNoPermission,
         )
     }
 

@@ -32,6 +32,9 @@ data class ChaoxingEndpointConfig(
     val stuSignAjaxUrl: String get() = "$mobilelearnBaseUrl/pptSign/stuSignajax"
     val checkSignCodeUrl: String get() = "$mobilelearnBaseUrl/widget/sign/pcStuSignController/checkSignCode"
 
+    /** 返回 `mobilelearn` 服务对应的 Origin（`scheme://host[:port]`），用于表单 POST 校验头。 */
+    val mobilelearnOrigin: String get() = mobilelearnBaseUrl.trimEnd('/')
+
     val panUserValidUrl: String get() = "$panYzBaseUrl/api/token/uservalid"
     val panUploadUrl: String get() = "$panYzBaseUrl/upload"
 

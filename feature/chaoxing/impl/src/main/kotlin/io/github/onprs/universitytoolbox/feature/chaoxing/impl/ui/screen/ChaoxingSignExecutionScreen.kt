@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
@@ -63,6 +64,7 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -571,44 +573,14 @@ private fun SignExecutionBody(
     ) {
         item { SignDetailHeaderCard(detail = detail) }
 
-        item {
-            StrategyInputsSection(
-                state = state,
-                detail = detail,
-                viewModel = viewModel,
-                showLocationSettingsGuide = showLocationSettingsGuide,
-                onRequestCurrentLocation = onRequestCurrentLocation,
-                onOpenAppSettings = onOpenAppSettings,
-            )
-        }
-
-        if (state.pendingCaptchaId != null) {
-            item {
-                CaptchaPendingCard(
-                    message = state.pendingCaptchaMessage.orEmpty(),
-                    validateInput = state.captchaValidateInput,
-                    onValidateChange = viewModel::updateCaptchaValidate,
-                )
-            }
-        }
-
-        if (!state.inputHintMessage.isNullOrBlank()) {
-            item {
-                InputWarningHintBanner(message = state.inputHintMessage)
-            }
-        }
-
-        item {
-            MultiAccountChecklistCard(
-                accounts = state.availableAccounts,
-                selectedIds = state.selectedAccountIds,
-                maxSubAccountsQuota = state.maxSubAccountsQuota,
-                hideDeviceCodeBadge = state.hideDeviceCodeBadge,
-                onToggle = viewModel::toggleAccountSelection,
-                onSelectAll = viewModel::selectAllEnabledAccounts,
-                onShowDeviceInfo = { viewModel.setDeviceInfoDialogOpen(true) },
-            )
-        }
+        signExecutionInputsAndAccounts(
+            state = state,
+            detail = detail,
+            viewModel = viewModel,
+            showLocationSettingsGuide = showLocationSettingsGuide,
+            onRequestCurrentLocation = onRequestCurrentLocation,
+            onOpenAppSettings = onOpenAppSettings,
+        )
 
         item {
             SubmitSignButtonSection(
@@ -626,6 +598,81 @@ private fun SignExecutionBody(
             items(summary.reports, key = { it.accountId }) { report ->
                 BatchReportRow(report = report)
             }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun LazyListScope.signExecutionInputsAndAccounts(
+    state: ChaoxingSignExecutionUiState,
+    detail: ChaoxingActiveDetail,
+    viewModel: ChaoxingSignExecutionViewModel,
+    showLocationSettingsGuide: Boolean,
+    onRequestCurrentLocation: () -> Unit,
+    onOpenAppSettings: () -> Unit,
+) {
+    val isQrSign = detail.signType == ChaoxingSignType.QR_CODE
+    if (isQrSign) {
+        if (detail.requiresLocation) {
+            item {
+                LocationSignInputSection(
+                    state = state,
+                    detail = detail,
+                    viewModel = viewModel,
+                    showLocationSettingsGuide = showLocationSettingsGuide,
+                    onRequestCurrentLocation = onRequestCurrentLocation,
+                    onOpenAppSettings = onOpenAppSettings,
+                )
+            }
+        }
+        item {
+            MultiAccountChecklistCard(
+                accounts = state.availableAccounts,
+                selectedIds = state.selectedAccountIds,
+                maxSubAccountsQuota = state.maxSubAccountsQuota,
+                hideDeviceCodeBadge = state.hideDeviceCodeBadge,
+                onToggle = viewModel::toggleAccountSelection,
+                onSelectAll = viewModel::selectAllEnabledAccounts,
+                onShowDeviceInfo = { viewModel.setDeviceInfoDialogOpen(true) },
+            )
+        }
+        item { QrSignInputSection(state = state, detail = detail, viewModel = viewModel) }
+    } else {
+        item {
+            StrategyInputsSection(
+                state = state,
+                detail = detail,
+                viewModel = viewModel,
+                showLocationSettingsGuide = showLocationSettingsGuide,
+                onRequestCurrentLocation = onRequestCurrentLocation,
+                onOpenAppSettings = onOpenAppSettings,
+            )
+        }
+    }
+
+    if (state.pendingCaptchaId != null) {
+        item {
+            CaptchaPendingCard(
+                message = state.pendingCaptchaMessage.orEmpty(),
+                validateInput = state.captchaValidateInput,
+                onValidateChange = viewModel::updateCaptchaValidate,
+            )
+        }
+    }
+    if (!state.inputHintMessage.isNullOrBlank()) {
+        item { InputWarningHintBanner(message = state.inputHintMessage) }
+    }
+    if (!isQrSign) {
+        item {
+            MultiAccountChecklistCard(
+                accounts = state.availableAccounts,
+                selectedIds = state.selectedAccountIds,
+                maxSubAccountsQuota = state.maxSubAccountsQuota,
+                hideDeviceCodeBadge = state.hideDeviceCodeBadge,
+                onToggle = viewModel::toggleAccountSelection,
+                onSelectAll = viewModel::selectAllEnabledAccounts,
+                onShowDeviceInfo = { viewModel.setDeviceInfoDialogOpen(true) },
+            )
         }
     }
 }
@@ -733,9 +780,6 @@ private fun StrategyInputsSection(
         if (needsPhoto) {
             PhotoSignInputSection(state = state, viewModel = viewModel)
         }
-        if (needsQr) {
-            QrSignInputSection(state = state, viewModel = viewModel)
-        }
         if (needsLocation) {
             LocationSignInputSection(
                 state = state,
@@ -746,6 +790,9 @@ private fun StrategyInputsSection(
                 onOpenAppSettings = onOpenAppSettings,
             )
         }
+        if (needsQr) {
+            QrSignInputSection(state = state, detail = detail, viewModel = viewModel)
+        }
         if (needsCode) {
             CodeGestureInputSection(state = state, detail = detail, viewModel = viewModel)
         }
@@ -753,7 +800,11 @@ private fun StrategyInputsSection(
 }
 
 @Composable
-private fun QrSignInputSection(state: ChaoxingSignExecutionUiState, viewModel: ChaoxingSignExecutionViewModel) {
+private fun QrSignInputSection(
+    state: ChaoxingSignExecutionUiState,
+    detail: ChaoxingActiveDetail,
+    viewModel: ChaoxingSignExecutionViewModel,
+) {
     val focusManager = LocalFocusManager.current
     val galleryPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
@@ -800,6 +851,29 @@ private fun QrSignInputSection(state: ChaoxingSignExecutionUiState, viewModel: C
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(text = "扫到二维码后自动提交", style = MaterialTheme.typography.bodyMedium)
+                    val subtitle = when {
+                        detail.dynamicQr && detail.requiresLocation -> "先确认上方位置和参与账号，再扫码立即提交"
+                        detail.dynamicQr -> "先确认上方参与账号，再扫码立即提交"
+                        else -> "开启后扫码识别完成即自动提交"
+                    }
+                    Text(
+                        text = subtitle,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Switch(
+                    checked = state.autoSubmitOnQrScan,
+                    onCheckedChange = viewModel::setAutoSubmitOnQrScan,
+                )
+            }
             if (!state.parsedQrEnc.isNullOrBlank()) {
                 Text(
                     text = "已识别签到二维码校验信息",

@@ -99,6 +99,24 @@ class ChaoxingProtocolParserTest {
         assertEquals(200000001L, preSign.courseId)
         assertEquals(100000001L, preSign.classId)
         assertEquals("签到进行中", preSign.statusHint)
+        assertFalse(preSign.isExpiredPage)
+        assertFalse(preSign.hasNoPermission)
+
+        val mobileExpiredHtml = """
+            <h1 id="statuscontent">已过教师设置的截止时间<br/>下次早点哦</h1>
+        """.trimIndent()
+        val mobileExpired = htmlParser.parsePreSignHtml(mobileExpiredHtml)
+        assertTrue(mobileExpired.isExpiredPage)
+        assertFalse(mobileExpired.hasNoPermission)
+
+        val mobileNoPermHtml = "<div>校验失败，未查询到活动数据</div>"
+        assertTrue(htmlParser.parsePreSignHtml(mobileNoPermHtml).hasNoPermission)
+
+        val mobileSignedHtml = "<script>var signstatus = 1;</script>"
+        assertEquals(1, htmlParser.parsePreSignHtml(mobileSignedHtml).attendStatus)
+
+        val mobilePrimaryAttendHtml = """<script>var data = {"primaryAttend":{"status":9}};</script>"""
+        assertEquals(9, htmlParser.parsePreSignHtml(mobilePrimaryAttendHtml).attendStatus)
     }
 
     @Test
@@ -267,11 +285,22 @@ class ChaoxingProtocolParserTest {
         assertEquals(7003L, parsedDirect?.activeId)
         assertEquals("DIRECT_ENC", parsedDirect?.enc)
 
+        val signinWithDashSuffix = "SIGNIN:aid=7004&source=15&Code=K2&enc=CLEAN_ENC-1797487333674"
+        val parsedDash = ChaoxingQrParser.parse(signinWithDashSuffix)
+        assertEquals(7004L, parsedDash?.activeId)
+        assertEquals("K2", parsedDash?.code)
+        assertEquals("CLEAN_ENC", parsedDash?.enc)
+
         assertNull(ChaoxingQrParser.parse("not-a-qr-code"))
 
         assertTrue(ChaoxingSignResponseParser.parse("success") is ChaoxingSignRawOutcome.Success)
+        assertEquals(
+            ChaoxingSignRawOutcome.Ended("迟到或签到已结束"),
+            ChaoxingSignResponseParser.parse("success2"),
+        )
         assertTrue(ChaoxingSignResponseParser.parse("您已签到过了") is ChaoxingSignRawOutcome.AlreadySigned)
         assertTrue(ChaoxingSignResponseParser.parse("签到失败，请重新扫描。") is ChaoxingSignRawOutcome.QrExpired)
+        assertTrue(ChaoxingSignResponseParser.parse("fail-need-qrcode") is ChaoxingSignRawOutcome.QrExpired)
         assertTrue(ChaoxingSignResponseParser.parse("签到失败[90002]") is ChaoxingSignRawOutcome.InvalidCode)
         assertTrue(
             ChaoxingSignResponseParser.parse("距教师指定签到地点230米，不在可签到范围内。")
@@ -284,6 +313,14 @@ class ChaoxingProtocolParserTest {
         assertTrue(
             ChaoxingSignResponseParser.parse("errorLocation_168.5")
                 is ChaoxingSignRawOutcome.OutOfRange,
+        )
+        assertTrue(
+            ChaoxingSignResponseParser.parse("errorLocation3")
+                is ChaoxingSignRawOutcome.OutOfRange,
+        )
+        assertEquals(
+            ChaoxingSignRawOutcome.RequiresCaptcha(message = "validate_ENC2_TICKET", enc2 = "ENC2_TICKET"),
+            ChaoxingSignResponseParser.parse("validate_ENC2_TICKET"),
         )
     }
 
@@ -458,7 +495,7 @@ class ChaoxingProtocolParserTest {
         assertEquals(600000L, detail.signOutDurationMs)
         assertEquals(8881L, detail.signInId)
 
-        assertTrue(ChaoxingSignResponseParser.parse("success2") is ChaoxingSignRawOutcome.Success)
+        assertEquals(ChaoxingSignRawOutcome.Ended("迟到或签到已结束"), ChaoxingSignResponseParser.parse("success2"))
         val jsonFail = ChaoxingSignResponseParser.parse("""{"result":0,"errorMsg":"签到已结束"}""")
         assertEquals(ChaoxingSignRawOutcome.Ended("签到已结束"), jsonFail)
 

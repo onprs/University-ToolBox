@@ -286,6 +286,44 @@ class ChaoxingViewModelsTest {
     }
 
     @Test
+    fun `dynamic qr defaults to auto submit on scan and blocks mismatched activity qr`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
+        database.accountDao().upsert(sampleAccount("cx_1", isPrimary = true))
+        database.accountDao().upsert(sampleAccount("cx_2", isPrimary = false))
+
+        val viewModel = ChaoxingSignExecutionViewModel(
+            route = ChaoxingNavKey.SignExecution("cx_1", 2001L, 1001L, 7003L),
+            accountDao = database.accountDao(),
+            presetLocationDao = database.presetLocationDao(),
+            remoteDataSource = remote,
+            signCoordinator = signCoordinator,
+            licenseCoordinator = licenseCoordinator,
+            barcodeScanner = dummyScanner,
+            locationService = FakeLocationService(),
+            timeProvider = TimeProvider { FIXED_NOW_MS },
+        )
+
+        val loaded = viewModel.uiState.first { it.detail != null }
+        assertTrue(loaded.autoSubmitOnQrScan)
+
+        // 1. 扫到其他活动的二维码应拦截提示，不发起提交
+        viewModel.onBarcodeScanned("SIGNIN:aid=9999&source=15&Code=K9&enc=WRONG_ENC")
+        assertEquals(null, viewModel.uiState.value.parsedQrEnc)
+        assertEquals(null, viewModel.uiState.value.batchSummary)
+        assertTrue(viewModel.uiState.value.inputHintMessage?.contains("不属于当前签到活动") == true)
+
+        // 2. 填好位置并勾选子账号后，扫到正确动态码应立即自动提交并成功
+        viewModel.updateLocation("36.007991", "120.133640", "山东科技大学J7")
+        viewModel.toggleAccountSelection("cx_2")
+        viewModel.setScannerSheetOpen(true)
+        viewModel.onBarcodeScanned("SIGNIN:aid=7003&source=15&Code=460377&enc=LIVE_QR_ENC-1797487333")
+        val done = viewModel.uiState.first { !it.isExecuting && it.batchSummary != null }
+        assertEquals("LIVE_QR_ENC", done.parsedQrEnc)
+        assertEquals(2, done.batchSummary?.reports?.size)
+        assertTrue(done.batchSummary?.reports?.all { it.result is SignExecutionResult.Success } == true)
+    }
+
+    @Test
     fun `first account login emits navigate event and dashboard auto syncs empty courses`() = runTest {
         licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
         val accountsVm = ChaoxingAccountsViewModel(accountManager, authRemote, licenseCoordinator, dummyScanner)
@@ -540,7 +578,17 @@ class ChaoxingViewModelsTest {
         .build()
 
     private fun mockActiveInfoResponse(request: RecordedRequest): MockResponse {
-        val isLoc = request.target.contains("7002")
+        val spec = when {
+            request.target.contains("7002") -> MockActiveSpec(7002, "位置签到", otherId = 4, openAddr = 1)
+            request.target.contains("7003") ->
+                MockActiveSpec(7003, "动态二维码位置签到", otherId = 2, openAddr = 1, refreshEwm = 1, refreshSec = 8)
+            else -> MockActiveSpec(
+                7001,
+                "课堂二维码签到",
+                otherId = 2,
+                needVcode = if (activeInfoNeedsCaptcha) 1 else 0,
+            )
+        }
         return MockResponse.Builder()
             .code(HTTP_OK)
             .body(
@@ -548,15 +596,17 @@ class ChaoxingViewModelsTest {
                 {
                   "result": 1,
                   "data": {
-                    "id": ${if (isLoc) 7002 else 7001},
+                    "id": ${spec.id},
                     "clazzid": 1001,
-                    "name": "${if (isLoc) "位置签到" else "课堂二维码签到"}",
+                    "name": "${spec.title}",
                     "activeType": 2,
-                    "otherId": ${if (isLoc) 4 else 2},
+                    "otherId": ${spec.otherId},
                     "status": 1,
-                    "ifopenAddress": ${if (isLoc) 1 else 0},
+                    "ifopenAddress": ${spec.openAddr},
+                    "ifrefreshewm": ${spec.refreshEwm},
+                    "ewmRefreshTime": ${spec.refreshSec},
                     "locationText": "第三教学楼",
-                    "ifNeedVCode": ${if (!isLoc && activeInfoNeedsCaptcha) 1 else 0},
+                    "ifNeedVCode": ${spec.needVcode},
                     "starttime": 1700000000000
                   }
                 }
@@ -564,6 +614,16 @@ class ChaoxingViewModelsTest {
             )
             .build()
     }
+
+    private data class MockActiveSpec(
+        val id: Int,
+        val title: String,
+        val otherId: Int,
+        val openAddr: Int = 0,
+        val refreshEwm: Int = 0,
+        val refreshSec: Int = 0,
+        val needVcode: Int = 0,
+    )
 
     private fun mockActiveListResponse(): MockResponse = MockResponse.Builder()
         .code(HTTP_OK)

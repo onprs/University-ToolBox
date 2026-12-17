@@ -14,18 +14,25 @@ import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
+import okhttp3.HttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
+import okio.BufferedSink
 
 /**
- * `stuSignajax` 统一提交参数。
+ * `stuSignajax` 统一表单提交参数。
  */
 data class StuSignSubmitParams(
     val activeId: Long,
+    val courseId: Long = 0L,
+    val clazzId: Long = 0L,
     val uid: String,
     val fid: String,
     val displayName: String = "",
@@ -33,12 +40,18 @@ data class StuSignSubmitParams(
     val longitude: String = "-1",
     val address: String? = null,
     val ifTiJiao: String? = null,
+    val locationJson: String? = null,
+    val locationResultJson: String? = null,
+    val vpProbability: String? = null,
+    val vpStrategy: String? = null,
     val enc: String? = null,
+    val enc2: String? = null,
     val signCode: String? = null,
     val objectId: String? = null,
     val validate: String? = null,
     val deviceCode: String? = null,
     val clientUserAgent: String? = null,
+    val refererUrl: String? = null,
 )
 
 /**
@@ -260,6 +273,22 @@ class ChaoxingRemoteDataSource @Inject constructor(
         }
     }
 
+    /** 构造移动端 H5 `newsign/preSign` 页面地址，同时作为后续 `stuSignajax` 的 `Referer`。 */
+    fun buildPreSignUrl(courseId: Long, clazzId: Long, activeId: Long, uid: String): HttpUrl =
+        endpointConfig.newSignPreSignUrl.toHttpUrl().newBuilder()
+            .addQueryParameter("courseId", courseId.toString())
+            .addQueryParameter("classId", clazzId.toString())
+            .addQueryParameter("activePrimaryId", activeId.toString())
+            .addQueryParameter("general", "1")
+            .addQueryParameter("sys", "1")
+            .addQueryParameter("ls", "1")
+            .addQueryParameter("appType", ChaoxingEndpointConfig.DEFAULT_APP_TYPE)
+            .addQueryParameter("tid", "")
+            .addQueryParameter("uid", uid)
+            .addQueryParameter("ut", "s")
+            .addQueryParameter("isTeacherViewOpen", "0")
+            .build()
+
     /**
      * 预加载 H5 签到上下文页面。
      * 必须与后续 `stuSignajax` 使用同一账号客户端指纹，否则服务端会判定签到环境不符。
@@ -272,18 +301,7 @@ class ChaoxingRemoteDataSource @Inject constructor(
         uid: String,
         userAgent: String? = null,
     ): AppResult<ChaoxingPreSignPageInfo> = withContext(dispatchers.io) {
-        val url = endpointConfig.newSignPreSignUrl.toHttpUrl().newBuilder()
-            .addQueryParameter("courseId", courseId.toString())
-            .addQueryParameter("classId", clazzId.toString())
-            .addQueryParameter("activePrimaryId", activeId.toString())
-            .addQueryParameter("general", "1")
-            .addQueryParameter("sys", "1")
-            .addQueryParameter("ls", "1")
-            .addQueryParameter("appType", ChaoxingEndpointConfig.DEFAULT_APP_TYPE)
-            .addQueryParameter("tid", "")
-            .addQueryParameter("uid", uid)
-            .addQueryParameter("ut", "s")
-            .build()
+        val url = buildPreSignUrl(courseId = courseId, clazzId = clazzId, activeId = activeId, uid = uid)
 
         val request = Request.Builder()
             .url(url)
@@ -432,35 +450,28 @@ class ChaoxingRemoteDataSource @Inject constructor(
         AppResult.Success(objectId)
     }
 
-    /** 提交签到或签退请求至 `/pptSign/stuSignajax`。 */
+    /** 以标准表单 `POST` 提交签到或签退请求至 `/pptSign/stuSignajax`。 */
     suspend fun submitStuSignAjax(accountId: String, params: StuSignSubmitParams): AppResult<ChaoxingSignRawOutcome> {
         return withContext(dispatchers.io) {
             val userAgent = params.clientUserAgent?.takeIf { it.isNotBlank() }
                 ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT
-            val urlBuilder = endpointConfig.stuSignAjaxUrl.toHttpUrl().newBuilder()
-                .addQueryParameter("activeId", params.activeId.toString())
-                .addQueryParameter("uid", params.uid)
-                .addQueryParameter("fid", params.fid)
-                .addQueryParameter("appType", ChaoxingEndpointConfig.DEFAULT_APP_TYPE)
-                .addQueryParameter("name", params.displayName)
-                .addQueryParameter("clientip", "")
-                .addQueryParameter("useragent", userAgent)
-                .addQueryParameter("latitude", params.latitude)
-                .addQueryParameter("longitude", params.longitude)
-
-            params.address?.let { urlBuilder.addQueryParameter("address", it) }
-            params.ifTiJiao?.let { urlBuilder.addQueryParameter("ifTiJiao", it) }
-            params.enc?.let { urlBuilder.addQueryParameter("enc", it) }
-            params.signCode?.let { urlBuilder.addQueryParameter("signCode", it) }
-            params.objectId?.let { urlBuilder.addQueryParameter("objectId", it) }
-            params.validate?.let { urlBuilder.addQueryParameter("validate", it) }
-            params.deviceCode?.takeIf { it.isNotBlank() }?.let { urlBuilder.addQueryParameter("deviceCode", it) }
+            val formBody = buildStuSignFormBody(params, userAgent)
+            val referer = params.refererUrl?.takeIf { it.isNotBlank() }
+                ?: buildPreSignUrl(
+                    courseId = params.courseId,
+                    clazzId = params.clazzId,
+                    activeId = params.activeId,
+                    uid = params.uid,
+                ).toString()
 
             val request = Request.Builder()
-                .url(urlBuilder.build())
+                .url(endpointConfig.stuSignAjaxUrl)
                 .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, userAgent)
+                .header(ChaoxingHttpExecutor.HEADER_REFERER, referer)
+                .header(ChaoxingHttpExecutor.HEADER_ORIGIN, endpointConfig.mobilelearnOrigin)
+                .header(ChaoxingHttpExecutor.HEADER_X_REQUESTED_WITH, ChaoxingHttpExecutor.X_REQUESTED_WITH_AJAX)
                 .tag(AccountContext::class.java, AccountContext(accountId))
-                .get()
+                .post(Utf8FormRequestBody(formBody))
                 .build()
 
             val response = when (val result = executor.executeText(request)) {
@@ -478,6 +489,35 @@ class ChaoxingRemoteDataSource @Inject constructor(
             }
             AppResult.Success(parsedOutcome)
         }
+    }
+
+    private fun buildStuSignFormBody(params: StuSignSubmitParams, userAgent: String): FormBody {
+        val builder = FormBody.Builder()
+        params.enc?.let { builder.add("enc", it) }
+        builder.add("name", params.displayName)
+        params.address?.let { builder.add("address", it) }
+        builder.add("activeId", params.activeId.toString())
+        if (params.courseId > 0L) {
+            builder.add("courseId", params.courseId.toString())
+        }
+        builder.add("uid", params.uid)
+        builder.add("clientip", "")
+        builder.add("useragent", userAgent)
+        params.locationJson?.let { builder.add("location", it) }
+        builder.add("latitude", params.latitude)
+        builder.add("longitude", params.longitude)
+        builder.add("fid", params.fid)
+        builder.add("appType", ChaoxingEndpointConfig.DEFAULT_APP_TYPE)
+        params.ifTiJiao?.let { builder.add("ifTiJiao", it) }
+        params.signCode?.let { builder.add("signCode", it) }
+        params.objectId?.let { builder.add("objectId", it) }
+        params.deviceCode?.takeIf { it.isNotBlank() }?.let { builder.add("deviceCode", it) }
+        params.vpProbability?.let { builder.add("vpProbability", it) }
+        params.vpStrategy?.let { builder.add("vpStrategy", it) }
+        params.enc2?.takeIf { it.isNotBlank() }?.let { builder.add("enc2", it) }
+        params.validate?.takeIf { it.isNotBlank() }?.let { builder.add("validate", it) }
+        params.locationResultJson?.let { builder.add("locationResult", it) }
+        return builder.build()
     }
 
     /** 只读查询已签活动在服务端记录的真实设备码与客户端 UA，用于同步统一设备码与客户端指纹。 */
@@ -569,5 +609,20 @@ class ChaoxingRemoteDataSource @Inject constructor(
         private const val PAN_AUTH_FORBIDDEN_CODE = -4
         private const val DEFAULT_PHOTO_FILENAME = "sign_photo.jpg"
         private val MEDIA_TYPE_IMAGE_JPEG = "image/jpeg".toMediaType()
+    }
+}
+
+/** 显式附带 `charset=UTF-8` 的表单请求体包装，与超星 H5 AJAX 提交头保持一致。 */
+private class Utf8FormRequestBody(private val delegate: FormBody) : RequestBody() {
+    override fun contentType(): MediaType = MEDIA_TYPE_FORM_UTF8
+
+    override fun contentLength(): Long = delegate.contentLength()
+
+    override fun writeTo(sink: BufferedSink) {
+        delegate.writeTo(sink)
+    }
+
+    companion object {
+        private val MEDIA_TYPE_FORM_UTF8 = "application/x-www-form-urlencoded; charset=UTF-8".toMediaType()
     }
 }

@@ -22,6 +22,9 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignE
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignStrategyDispatcher
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 
 /**
  * 单个账号在批量签到中的执行明细报告。
@@ -67,8 +70,42 @@ class MultiAccountSignCoordinator @Inject constructor(
 ) {
 
     /**
+     * 在打开二维码扫码器等前置阶段，后台并发为勾选账号预热活动详情与 `preSign` 上下文，
+     * 避免动态二维码扫码后仍串行消耗额外网络往返导致 `enc` 过期。
+     */
+    suspend fun warmUpForAccounts(
+        targetAccountIds: List<String>,
+        request: SignExecutionRequest,
+        prefetchedDetail: ChaoxingActiveDetail? = null,
+        prefetchedDetailAccountId: String? = null,
+    ) {
+        if (!licenseCoordinator.canAccess(CHAOXING_TOOL_ID, LicenseTier.STANDARD) || targetAccountIds.isEmpty()) {
+            return
+        }
+        val allAccounts = accountDao.getAll().associateBy { it.accountId }
+        val eligible = selectQuotaEligibleAccounts(targetAccountIds, allAccounts)
+        coroutineScope {
+            eligible.map { account ->
+                async {
+                    val readyAccount = ensureDeviceReady(account)
+                    strategyDispatcher.warmUpEnvironment(
+                        account = readyAccount.toIdentity(),
+                        request = request,
+                        prefetchedDetail = if (account.accountId == prefetchedDetailAccountId) {
+                            prefetchedDetail
+                        } else {
+                            null
+                        },
+                    )
+                }
+            }.awaitAll()
+        }
+    }
+
+    /**
      * 对指定账号集合执行签到或签退（单账号时 `targetAccountIds` 仅含一个 ID）。
-     * 仅当 `accountId == prefetchedDetailAccountId` 时复用预取详情，避免把发起账号的班级套用到代签账号。
+     * 仅当 `accountId == prefetchedDetailAccountId` 时复用预取详情，避免把发起账号的班级套用到代签账号；
+     * 动态刷新二维码场景自动跳过错峰延迟并并发提交，避免短周期 `enc` 在排队中过期。
      */
     suspend fun executeForAccounts(
         targetAccountIds: List<String>,
@@ -86,48 +123,26 @@ class MultiAccountSignCoordinator @Inject constructor(
             return BatchSignSummary(activeId = request.activeId, reports = deniedReports)
         }
 
-        val allAccounts = accountDao.getAll().associateBy { it.accountId }
-        val maxSubQuota = licenseCoordinator.maxSubAccounts()
-        var subAccountsUsed = 0
-        val reports = ArrayList<AccountSignReport>(targetAccountIds.size)
-
-        targetAccountIds.forEachIndexed { index, accountId ->
-            val account = allAccounts[accountId]
-            if (account == null) {
-                reports += AccountSignReport(
-                    accountId = accountId,
-                    maskedAccount = accountId,
-                    displayName = "",
-                    result = SignExecutionResult.Failed(DomainError.NotFound("账号不存在")),
-                )
-                return@forEachIndexed
-            }
-
-            if (!account.isPrimary) {
-                if (subAccountsUsed >= maxSubQuota) {
-                    val restricted = SignExecutionResult.QuotaRestricted(
-                        "超出当前授权子账号配额（上限 $maxSubQuota）",
-                    )
-                    reports += reportAndRecord(account, courseName, activityTitle, request, restricted)
-                    return@forEachIndexed
-                }
-                subAccountsUsed++
-            }
-
-            rateLimitCoordinator.awaitAccountTurn(index)
-            val readyAccount = ensureDeviceReady(account)
-            val recovery = dispatchWithRecovery(
-                account = readyAccount,
-                request = request,
-                prefetchedDetail = if (accountId == prefetchedDetailAccountId) prefetchedDetail else null,
-            )
-            reports += reportAndRecord(
-                account = recovery.account,
+        val plans = buildExecutionPlans(targetAccountIds)
+        val fastDynamicQrMode = prefetchedDetail?.dynamicQr == true
+        val reports = if (fastDynamicQrMode && plans.size > 1) {
+            executePlansConcurrently(
+                plans = plans,
                 courseName = courseName,
                 activityTitle = activityTitle,
                 request = request,
-                result = recovery.result,
-                environmentProbe = recovery.environment,
+                prefetchedDetail = prefetchedDetail,
+                prefetchedDetailAccountId = prefetchedDetailAccountId,
+            )
+        } else {
+            executePlansSequentially(
+                plans = plans,
+                courseName = courseName,
+                activityTitle = activityTitle,
+                request = request,
+                prefetchedDetail = prefetchedDetail,
+                prefetchedDetailAccountId = prefetchedDetailAccountId,
+                skipJitter = fastDynamicQrMode,
             )
         }
 
@@ -137,6 +152,145 @@ class MultiAccountSignCoordinator @Inject constructor(
             summary = "活动 ${request.activeId} 共处理 ${reports.size} 个账号",
         )
         return BatchSignSummary(activeId = request.activeId, reports = reports)
+    }
+
+    private sealed interface AccountExecutionPlan {
+        data class Missing(val accountId: String) : AccountExecutionPlan
+
+        data class QuotaDenied(val account: ChaoxingAccountEntity, val maxSubQuota: Int) : AccountExecutionPlan
+
+        data class Ready(val account: ChaoxingAccountEntity) : AccountExecutionPlan
+    }
+
+    private suspend fun buildExecutionPlans(targetAccountIds: List<String>): List<AccountExecutionPlan> {
+        val allAccounts = accountDao.getAll().associateBy { it.accountId }
+        val maxSubQuota = licenseCoordinator.maxSubAccounts()
+        var subAccountsUsed = 0
+        return targetAccountIds.map { accountId ->
+            val account = allAccounts[accountId]
+            when {
+                account == null -> AccountExecutionPlan.Missing(accountId)
+                !account.isPrimary && subAccountsUsed >= maxSubQuota ->
+                    AccountExecutionPlan.QuotaDenied(account, maxSubQuota)
+                else -> {
+                    if (!account.isPrimary) {
+                        subAccountsUsed++
+                    }
+                    AccountExecutionPlan.Ready(account)
+                }
+            }
+        }
+    }
+
+    private fun selectQuotaEligibleAccounts(
+        targetAccountIds: List<String>,
+        allAccounts: Map<String, ChaoxingAccountEntity>,
+    ): List<ChaoxingAccountEntity> {
+        val maxSubQuota = licenseCoordinator.maxSubAccounts()
+        var subAccountsUsed = 0
+        return buildList(targetAccountIds.size) {
+            for (accountId in targetAccountIds) {
+                val account = allAccounts[accountId]
+                if (account != null && (account.isPrimary || subAccountsUsed < maxSubQuota)) {
+                    if (!account.isPrimary) {
+                        subAccountsUsed++
+                    }
+                    add(account)
+                }
+            }
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun executePlansConcurrently(
+        plans: List<AccountExecutionPlan>,
+        courseName: String,
+        activityTitle: String,
+        request: SignExecutionRequest,
+        prefetchedDetail: ChaoxingActiveDetail?,
+        prefetchedDetailAccountId: String?,
+    ): List<AccountSignReport> = coroutineScope {
+        plans.map { plan ->
+            async {
+                executeSinglePlan(
+                    plan = plan,
+                    courseName = courseName,
+                    activityTitle = activityTitle,
+                    request = request,
+                    prefetchedDetail = prefetchedDetail,
+                    prefetchedDetailAccountId = prefetchedDetailAccountId,
+                )
+            }
+        }.awaitAll()
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun executePlansSequentially(
+        plans: List<AccountExecutionPlan>,
+        courseName: String,
+        activityTitle: String,
+        request: SignExecutionRequest,
+        prefetchedDetail: ChaoxingActiveDetail?,
+        prefetchedDetailAccountId: String?,
+        skipJitter: Boolean,
+    ): List<AccountSignReport> {
+        val reports = ArrayList<AccountSignReport>(plans.size)
+        plans.forEachIndexed { index, plan ->
+            if (plan is AccountExecutionPlan.Ready && !skipJitter) {
+                rateLimitCoordinator.awaitAccountTurn(index)
+            }
+            reports += executeSinglePlan(
+                plan = plan,
+                courseName = courseName,
+                activityTitle = activityTitle,
+                request = request,
+                prefetchedDetail = prefetchedDetail,
+                prefetchedDetailAccountId = prefetchedDetailAccountId,
+            )
+        }
+        return reports
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun executeSinglePlan(
+        plan: AccountExecutionPlan,
+        courseName: String,
+        activityTitle: String,
+        request: SignExecutionRequest,
+        prefetchedDetail: ChaoxingActiveDetail?,
+        prefetchedDetailAccountId: String?,
+    ): AccountSignReport = when (plan) {
+        is AccountExecutionPlan.Missing -> AccountSignReport(
+            accountId = plan.accountId,
+            maskedAccount = plan.accountId,
+            displayName = "",
+            result = SignExecutionResult.Failed(DomainError.NotFound("账号不存在")),
+        )
+
+        is AccountExecutionPlan.QuotaDenied -> reportAndRecord(
+            account = plan.account,
+            courseName = courseName,
+            activityTitle = activityTitle,
+            request = request,
+            result = SignExecutionResult.QuotaRestricted("超出当前授权子账号配额（上限 ${plan.maxSubQuota}）"),
+        )
+
+        is AccountExecutionPlan.Ready -> {
+            val readyAccount = ensureDeviceReady(plan.account)
+            val recovery = dispatchWithRecovery(
+                account = readyAccount,
+                request = request,
+                prefetchedDetail = if (plan.account.accountId == prefetchedDetailAccountId) prefetchedDetail else null,
+            )
+            reportAndRecord(
+                account = recovery.account,
+                courseName = courseName,
+                activityTitle = activityTitle,
+                request = request,
+                result = recovery.result,
+                environmentProbe = recovery.environment,
+            )
+        }
     }
 
     private suspend fun dispatchWithRecovery(
@@ -153,6 +307,7 @@ class MultiAccountSignCoordinator @Inject constructor(
         if (outcome.result is SignExecutionResult.SessionExpired &&
             sessionBridge.repairSessionIfPossible(account.accountId)
         ) {
+            strategyDispatcher.clearWarmUp(account.accountId, request.activeId, request.courseId)
             // 重登可能刷新机构 fid，重试前重新读取账号，避免继续用旧机构提交。
             currentAccount = accountDao.getById(account.accountId) ?: currentAccount
             outcome = strategyDispatcher.dispatch(account = currentAccount.toIdentity(), request = request)
@@ -264,6 +419,7 @@ class MultiAccountSignCoordinator @Inject constructor(
         val userAgent = account.resolveClientUserAgent()
             ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT
         return listOf(
+            "httpMethod=POST",
             "uid=${probe.accountUid}",
             "fid=${probe.accountFid}",
             "deviceCode=${account.deviceCode}",
@@ -275,6 +431,7 @@ class MultiAccountSignCoordinator @Inject constructor(
             "detailClazzId=${probe.detailClazzId}",
             "appliedClazzId=${probe.appliedClazzId}",
             "usedPrefetchedDetail=${probe.usedPrefetchedDetail}",
+            "usedWarmedPreSign=${probe.usedWarmedPreSign}",
             "signType=${probe.detailSignType}",
             "preSignActiveId=${probe.preSignActiveId ?: ""}",
             "preSignClassId=${probe.preSignClassId ?: ""}",
@@ -282,6 +439,9 @@ class MultiAccountSignCoordinator @Inject constructor(
             "preSignPuid=${probe.preSignPuid ?: ""}",
             "preSignFid=${probe.preSignFid.orEmpty()}",
             "preSignActiveStatus=${probe.preSignActiveStatus ?: ""}",
+            "preSignAttendStatus=${probe.preSignAttendStatus ?: ""}",
+            "preSignExpired=${probe.preSignExpired}",
+            "preSignNoPermission=${probe.preSignNoPermission}",
             "preSignStatusHint=${probe.preSignStatusHint.orEmpty().replace('\n', ' ').replace('\r', ' ')}",
         ).joinToString(separator = "\n")
     }

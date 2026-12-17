@@ -20,10 +20,12 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.Chaoxi
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.InMemoryChaoxingDeviceSettingsRepository
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingQrParser
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingRemoteDataSource
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingSignType
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator.ChaoxingAccountManager
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator.ChaoxingAccountSessionBridge
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator.MultiAccountSignCoordinator
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator.NoOpChaoxingAccountSessionBridge
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.device.ChaoxingDeviceIdentityHelper
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.ChaoxingLocationService
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.CoordinateConverter
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.GeoPoint
@@ -41,7 +43,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 @HiltViewModel(assistedFactory = ChaoxingSignExecutionViewModel.Factory::class)
-@Suppress("TooManyFunctions", "LongParameterList")
+@Suppress("TooManyFunctions", "LongParameterList", "LargeClass")
 class ChaoxingSignExecutionViewModel @AssistedInject constructor(
     @Assisted private val route: ChaoxingNavKey.SignExecution,
     private val accountDao: ChaoxingAccountDao,
@@ -94,6 +96,7 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
 
     private var mapSearchJob: Job? = null
     private var reverseGeocodeJob: Job? = null
+    private var qrWarmUpJob: Job? = null
     private var nextJumpSequence: Long = 0L
 
     val cachedDeviceLocationPoint: GeoPoint?
@@ -136,12 +139,27 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
             mutableUiState.update { it.copy(isLoadingDetail = true, loadError = null) }
             val accounts = accountDao.getAll().filter { it.isEnabled }
             val maxSub = licenseCoordinator.maxSubAccounts()
-            val firstRes = remoteDataSource.fetchActiveDetail(route.accountId, route.activeId)
+            val ownerUa = accounts.firstOrNull { it.accountId == route.accountId }?.let { acc ->
+                if (acc.clientUniqueId.isNotBlank() && acc.deviceModel.isNotBlank()) {
+                    ChaoxingDeviceIdentityHelper.buildClientUserAgent(acc.deviceModel, acc.clientUniqueId)
+                } else {
+                    null
+                }
+            }
+            val firstRes = remoteDataSource.fetchActiveDetail(
+                accountId = route.accountId,
+                activeId = route.activeId,
+                userAgent = ownerUa,
+            )
             val detailRes = if (firstRes is AppResult.Failure &&
                 firstRes.error is DomainError.Unauthorized &&
                 sessionBridge.repairSessionIfPossible(route.accountId)
             ) {
-                remoteDataSource.fetchActiveDetail(route.accountId, route.activeId)
+                remoteDataSource.fetchActiveDetail(
+                    accountId = route.accountId,
+                    activeId = route.activeId,
+                    userAgent = ownerUa,
+                )
             } else {
                 firstRes
             }
@@ -151,11 +169,17 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
                     val initialLat = detail.targetLatitude?.let(CoordinateConverter::formatCoordinate).orEmpty()
                     val initialLng = detail.targetLongitude?.let(CoordinateConverter::formatCoordinate).orEmpty()
                     mutableUiState.update { current ->
+                        val defaultAutoSubmit = detail.signType == ChaoxingSignType.QR_CODE && detail.dynamicQr
                         current.copy(
                             detail = detail,
                             isLoadingDetail = false,
                             availableAccounts = accounts,
                             maxSubAccountsQuota = maxSub,
+                            autoSubmitOnQrScan = if (current.hasAutoSubmitPreferenceCustomized) {
+                                current.autoSubmitOnQrScan
+                            } else {
+                                defaultAutoSubmit
+                            },
                             latitudeInput = current.latitudeInput.ifBlank { initialLat },
                             longitudeInput = current.longitudeInput.ifBlank { initialLng },
                             addressInput = current.addressInput.ifBlank { detail.locationText.orEmpty() },
@@ -212,15 +236,41 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
         }
     }
 
+    fun setAutoSubmitOnQrScan(enabled: Boolean) {
+        mutableUiState.update {
+            it.copy(
+                autoSubmitOnQrScan = enabled,
+                hasAutoSubmitPreferenceCustomized = true,
+            )
+        }
+    }
+
     fun onBarcodeScanned(rawValue: String) {
+        val current = uiState.value
         val parsed = ChaoxingQrParser.parse(rawValue)
+        if (isMismatchedQrActivity(parsed?.activeId, current.detail?.activeId)) {
+            mutableUiState.update {
+                it.copy(
+                    qrRawInput = rawValue,
+                    parsedQrEnc = null,
+                    isScannerSheetOpen = false,
+                    inputHintMessage = "扫描的二维码不属于当前签到活动，请重新扫描",
+                )
+            }
+            return
+        }
+
+        val autoSubmitState = evaluateQrAutoSubmit(current, hasParsedQr = parsed != null)
         mutableUiState.update {
             it.copy(
                 qrRawInput = rawValue,
                 parsedQrEnc = parsed?.enc,
                 isScannerSheetOpen = false,
-                inputHintMessage = if (parsed != null) "已解析签到二维码校验参数" else "已扫码，请确认二维码内容",
+                inputHintMessage = autoSubmitState.hintMessage,
             )
+        }
+        if (autoSubmitState.shouldExecuteNow) {
+            executeSign()
         }
     }
 
@@ -245,6 +295,35 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
 
     fun setScannerSheetOpen(open: Boolean) {
         mutableUiState.update { it.copy(isScannerSheetOpen = open) }
+        if (open) {
+            warmUpSelectedAccountsForQr()
+        }
+    }
+
+    private fun warmUpSelectedAccountsForQr() {
+        val current = uiState.value
+        val detail = current.detail ?: return
+        if (detail.signType != ChaoxingSignType.QR_CODE || current.selectedAccountIds.isEmpty()) {
+            return
+        }
+        val orderedTargetIds = current.availableAccounts
+            .filter { it.accountId in current.selectedAccountIds }
+            .map { it.accountId }
+            .ifEmpty { current.selectedAccountIds.toList() }
+        val baseRequest = SignExecutionRequest(
+            courseId = route.courseId,
+            clazzId = route.clazzId,
+            activeId = route.activeId,
+        )
+        qrWarmUpJob?.cancel()
+        qrWarmUpJob = viewModelScope.launch {
+            signCoordinator.warmUpForAccounts(
+                targetAccountIds = orderedTargetIds,
+                request = baseRequest,
+                prefetchedDetail = detail,
+                prefetchedDetailAccountId = route.accountId,
+            )
+        }
     }
 
     fun setPresetSheetOpen(open: Boolean) {
@@ -576,6 +655,7 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
             photoBytes = current.photo?.bytes,
             photoFileName = current.photo?.fileName,
             captchaValidate = current.captchaValidateInput.trim().takeIf { it.isNotBlank() },
+            captchaEnc2 = current.pendingCaptchaEnc2,
         )
 
         viewModelScope.launch {
@@ -607,6 +687,7 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
                     isExecuting = false,
                     batchSummary = summary,
                     pendingCaptchaId = captchaHit?.captchaId,
+                    pendingCaptchaEnc2 = captchaHit?.enc2,
                     pendingCaptchaMessage = captchaHit?.message,
                     inputHintMessage = missingInputHit?.message,
                 )
@@ -622,5 +703,30 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
     companion object {
         private const val MIN_AUTO_SEARCH_LEN = 2
         private const val MAP_SEARCH_DEBOUNCE_MS = 380L
+    }
+}
+
+private data class QrAutoSubmitDecision(val shouldExecuteNow: Boolean, val hintMessage: String?)
+
+private fun isMismatchedQrActivity(qrActiveId: Long?, targetActiveId: Long?): Boolean =
+    qrActiveId != null && qrActiveId > 0L && targetActiveId != null && qrActiveId != targetActiveId
+
+private fun evaluateQrAutoSubmit(state: ChaoxingSignExecutionUiState, hasParsedQr: Boolean): QrAutoSubmitDecision {
+    if (!hasParsedQr) {
+        return QrAutoSubmitDecision(shouldExecuteNow = false, hintMessage = "已扫码，请确认二维码内容")
+    }
+    val wantsAutoSubmit = state.autoSubmitOnQrScan && !state.isExecuting && state.selectedAccountIds.isNotEmpty()
+    if (!wantsAutoSubmit) {
+        return QrAutoSubmitDecision(shouldExecuteNow = false, hintMessage = "已解析签到二维码校验参数")
+    }
+    val locationReady = state.detail?.requiresLocation != true ||
+        CoordinateConverter.isValidTargetCoordinate(
+            state.latitudeInput.trim().toDoubleOrNull(),
+            state.longitudeInput.trim().toDoubleOrNull(),
+        )
+    return if (locationReady) {
+        QrAutoSubmitDecision(shouldExecuteNow = true, hintMessage = null)
+    } else {
+        QrAutoSubmitDecision(shouldExecuteNow = false, hintMessage = "已识别签到二维码，请先确认签到位置后提交")
     }
 }

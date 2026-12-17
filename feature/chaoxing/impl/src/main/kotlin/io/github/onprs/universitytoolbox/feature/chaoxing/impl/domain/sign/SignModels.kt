@@ -46,6 +46,7 @@ data class SignExecutionRequest(
     val photoFileName: String? = null,
     val preUploadedObjectId: String? = null,
     val captchaValidate: String? = null,
+    val captchaEnc2: String? = null,
 ) {
     override fun equals(other: Any?): Boolean {
         if (this === other) return true
@@ -72,6 +73,7 @@ data class SignExecutionRequest(
         photoFileName,
         preUploadedObjectId,
         captchaValidate,
+        captchaEnc2,
     )
 
     companion object {
@@ -88,7 +90,12 @@ sealed interface SignExecutionResult {
     data class AlreadySigned(val message: String) : SignExecutionResult
 
     /** 触发服务端行为验证码拦截，进入挂起态等待前端传入 `validate` 凭据。 */
-    data class RequiresCaptcha(val captchaId: String, val activeId: Long, val message: String) : SignExecutionResult
+    data class RequiresCaptcha(
+        val captchaId: String,
+        val activeId: Long,
+        val message: String,
+        val enc2: String? = null,
+    ) : SignExecutionResult
 
     /** 缺少必要输入（二维码 enc、手势/签到码、定位坐标或照片）。 */
     data class RequiresExtraInput(val missingField: SignMissingField, val message: String) : SignExecutionResult
@@ -132,6 +139,7 @@ internal fun ChaoxingSignRawOutcome.toExecutionResult(activeId: Long): SignExecu
         captchaId = ChaoxingEndpointConfig.DEFAULT_CAPTCHA_ID,
         activeId = activeId,
         message = message,
+        enc2 = enc2,
     )
 
     is ChaoxingSignRawOutcome.QrExpired -> SignExecutionResult.Rejected(message)
