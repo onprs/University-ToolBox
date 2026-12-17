@@ -117,6 +117,27 @@ class ChaoxingProtocolParserTest {
 
         val mobilePrimaryAttendHtml = """<script>var data = {"primaryAttend":{"status":9}};</script>"""
         assertEquals(9, htmlParser.parsePreSignHtml(mobilePrimaryAttendHtml).attendStatus)
+
+        // 真实超星未签进行中页面在内联 <script> 中固定包含“已过教师设置的截止时间”回调分支及注释，严禁误判已结束
+        val activeUnsignedNormalHtml = """
+            <html><body>
+                <div class="qdM" style="display: none">
+                    <input type="hidden" id="status" value="0">
+                    <span>已过教师设置的截止时间</span>
+                </div>
+                <div class="zactives"><div class="zactives-btn" onclick="send()"><a>签到</a></div></div>
+                <script>
+                    // 人脸校验失败bypass热开关
+                    if (res == "success2") {
+                        $("#wz").html("已过教师设置的截止时间");
+                    }
+                </script>
+            </body></html>
+        """.trimIndent()
+        val activeUnsigned = htmlParser.parsePreSignHtml(activeUnsignedNormalHtml)
+        assertFalse(activeUnsigned.isExpiredPage)
+        assertFalse(activeUnsigned.hasNoPermission)
+        assertNull(activeUnsigned.attendStatus)
     }
 
     @Test

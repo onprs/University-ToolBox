@@ -146,10 +146,15 @@ class MultiAccountSignCoordinator @Inject constructor(
             )
         }
 
+        val outcomeBrief = reports.joinToString(separator = "; ") { report ->
+            val (code, msg) = report.result.toRecordSummary()
+            val safeMsg = msg.replace('\n', ' ').replace('\r', ' ').take(AUDIT_MESSAGE_MAX_LEN)
+            "$code($safeMsg)"
+        }
         auditSink.recordSummary(
             action = "chaoxing_batch_sign",
             status = if (reports.any { it.result is SignExecutionResult.Success }) "SUCCESS" else "COMPLETED",
-            summary = "活动 ${request.activeId} 共处理 ${reports.size} 个账号",
+            summary = "活动 ${request.activeId} 共处理 ${reports.size} 个账号：$outcomeBrief",
         )
         return BatchSignSummary(activeId = request.activeId, reports = reports)
     }
@@ -481,5 +486,9 @@ class MultiAccountSignCoordinator @Inject constructor(
         is SignExecutionResult.DuplicateDeviceCode -> "DUPLICATE_DEVICE" to message
         is SignExecutionResult.Rejected -> "REJECTED" to message
         is SignExecutionResult.Failed -> "FAILED" to error.message
+    }
+
+    companion object {
+        private const val AUDIT_MESSAGE_MAX_LEN = 48
     }
 }

@@ -3,6 +3,7 @@ package io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote
 import javax.inject.Inject
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import org.jsoup.Jsoup
+import org.jsoup.nodes.Document
 import org.jsoup.nodes.Element
 
 /**
@@ -124,8 +125,12 @@ class ChaoxingHtmlParser @Inject constructor() {
 
         val attendStatus = primaryAttendStatusRegex.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
             ?: signStatusRegex.find(html)?.groupValues?.getOrNull(1)?.toIntOrNull()
-        val isExpiredPage = html.contains("下次早点哦") || html.contains("已过教师设置的截止时间")
-        val hasNoPermission = html.contains("校验失败，未查询到活动数据")
+        val visibleBodyText = extractVisibleBodyText(doc)
+        // 严禁在原始 HTML 源码上做子串匹配：超星未签进行中页面的内联 <script> 回调固定包含
+        // `$("#wz").html("已过教师设置的截止时间")` 等分支文案，必须只检查去脚本后的可见正文。
+        val isExpiredPage = visibleBodyText.contains("下次早点哦") ||
+            visibleBodyText.contains("已过教师设置的截止时间")
+        val hasNoPermission = visibleBodyText.contains("校验失败，未查询到活动数据")
 
         return ChaoxingPreSignPageInfo(
             activeId = hiddenVal("activeId")?.toLongOrNull(),
@@ -139,6 +144,15 @@ class ChaoxingHtmlParser @Inject constructor() {
             isExpiredPage = isExpiredPage,
             hasNoPermission = hasNoPermission,
         )
+    }
+
+    private fun extractVisibleBodyText(doc: Document): String {
+        val visibleDoc = doc.clone()
+        visibleDoc.select("script, style, noscript, template").remove()
+        visibleDoc.body().allElements
+            .filter { element -> element != visibleDoc.body() && element.isHiddenElement() }
+            .forEach { it.remove() }
+        return visibleDoc.body().text().trim()
     }
 
     private fun Element.isHiddenElement(): Boolean = generateSequence(this) { it.parent() }.any { element ->

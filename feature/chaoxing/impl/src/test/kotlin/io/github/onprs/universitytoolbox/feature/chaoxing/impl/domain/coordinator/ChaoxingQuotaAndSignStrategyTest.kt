@@ -499,6 +499,24 @@ class ChaoxingQuotaAndSignStrategyTest {
         assertTrue(signedOutcome.result is SignExecutionResult.AlreadySigned)
         assertEquals(1, signedOutcome.environment?.preSignAttendStatus)
         assertTrue(recordedSignSubmissions.isEmpty())
+
+        // 真实未签普通签到页内联脚本包含“已过教师设置的截止时间”分支文案，必须放行并正常提交
+        currentPreSignHtml = """
+            <html><body>
+                <div class="zactives"><div class="zactives-btn" onclick="send()"><a>签到</a></div></div>
+                <script>
+                    if (res == "success2") { $("#wz").html("已过教师设置的截止时间"); }
+                </script>
+            </body></html>
+        """.trimIndent()
+        recordedSignSubmissions.clear()
+        val activeNormalOutcome = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        )
+        assertTrue(activeNormalOutcome.result is SignExecutionResult.Success)
+        assertFalse(activeNormalOutcome.environment?.preSignExpired == true)
+        assertEquals(1, recordedSignSubmissions.size)
     }
 
     @Test
