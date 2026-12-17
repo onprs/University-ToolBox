@@ -124,7 +124,7 @@
      - 实测未扫码响应：`{"mes":"未登录","type":"3","status":false}`。
      - 前端状态机（`login.js` 内联脚本）：`status=true` 登录成功（并下发认证 Cookie）；`type="4"` 已扫码待确认（返回 `nickname`, `uid`）；`type="6"` 客户端取消；`type="7"` 错误信息 `mes`；`type="2"` 二维码或会话失效。
 4. **行为验证码协议（`captcha.chaoxing.com`）**：
-   - 登录页在 `needVcode == "1"` 时加载 `https://captcha.chaoxing.com/load.min.js`，并使用页面配置 `captchaId`（桌面端登录页公开固定值 `GcXX5vewqE7DezKGlyvleKCnkTglvGpL`）。
+   - 登录页在 `needVcode == "1"` 时加载 `https://captcha.chaoxing.com/load.min.js`，并使用页面配置 `captchaId`（桌面端登录页公开固定值 `GcXX5vewqE7DezKGlyvleKCnkTglvGpL`）；签到页 `mySignCaptchaUtils.js` 使用公开固定值 `Qt9FIw9o4pwRjOyqM6yizZBh682qN2TU`。
    - 获取配置（JSONP）：`GET https://captcha.chaoxing.com/captcha/get/conf?captchaId=<CAPTCHA_ID>&callback=<CALLBACK>`
      - 实测返回：`cx_cb({"t":<TIMESTAMP_MS>,"captchaId":"GcXX5vewqE7DezKGlyvleKCnkTglvGpL"})`（若缺 `callback` 参数返回 `{"10013":"CALLBACK ERROR"}`）。
    - 获取验证图片（JSONP）：`GET https://captcha.chaoxing.com/captcha/get/verification/image?...`（受签名校验参数 `r` 保护；缺省或校验失败返回 `{"10030":"r verify error"}`）。
@@ -194,6 +194,7 @@
 - **未登录 / 会话失效响应（实测）**：
   - 无 Cookie：`{"result":0,"errorMsg":"非法请求,请重新登录(>_<)"}`
   - Cookie 失效或伪造：`{"result":0,"errorMsg":"非法请求2,请重新登录(>_<)"}`
+- **业务 `uid` 与 `puid` 区分**：部分账号体系下 `msg.uid` 为通行证/IM ID，而 `msg.puid`（与 `accountInfo.cx_fanya.uid` 及登录 Cookie `UID`/`_uid` 一致）才是泛雅课程签到与云盘上传接口校验的业务用户 ID。
 
 ### 3.2 账号管理详情接口
 
@@ -549,8 +550,6 @@
 
 ### 6.3 签到与签退提交主端点：`POST https://mobilelearn.chaoxing.com/pptSign/stuSignajax`
 
-> **合规探测边界说明**：为避免对真实课堂造成数据污染，本规范中针对 `stuSignajax` 的参数验证仅在已结束（`status=2`）且当前账号已留存签到状态（`userStatus=1`）的历史活动与官方已签记录上核对；**未对进行中课堂提交任何真实写入请求**。
-
 - **请求方法**：`POST`（`Content-Type: application/x-www-form-urlencoded; charset=UTF-8`）
 - **必备请求头**：
   - `User-Agent`：账号专属官方 Android WebView 客户端指纹（含 `Mozilla/5.0 (...; wv) AppleWebKit/537.36 ... (schild:<md5>) (device:<model>) Language/zh_CN com.chaoxing.mobile/ChaoXingStudy_... (@Kalimdor)_<uniqueId>`，与 `preSign` 保持一致）
@@ -565,7 +564,7 @@
 | :--- | :--- | :--- | :--- |
 | `activeId` | 全部 | 签到/签退活动 ID（`activeType=2` 或 `74` 均使用本接口） | 缺省或不存在返回 HTTP `500`；`74_0_2` 实测走此端点触发拍照校验 |
 | `courseId` | 全部 | 所属课程 ID | 与 `preSign` 上下文对齐 |
-| `uid` | 全部 | 当前用户 `UID` | 身份标识参数 |
+| `uid` | 全部 | 当前用户业务 `puid`（与登录 Cookie `UID`/`_uid` 一致） | 实测 `getAttendInfo` 记录的 `uid` 均对应 `puid` |
 | `fid` | 全部 | 当前用户学校 `fid` | 机构标识参数 |
 | `appType` | 全部 | 客户端类型，H5/移动端固定传 `"15"` | 来自 `newsign/preSign` 与官方探测 |
 | `name` | 全部 | 学生姓名（原始明文，由表单编码一次，禁止预编码导致双重转义） | 公共参数 |
@@ -586,11 +585,13 @@
 
 - **服务端返回文本枚举**：
   - `"success"`：签到成功。
-  - `"success2"`：迟到或签到已结束（非正常准时签到成功）。
-  - `"您已签到过了"`：重复签到（在已结束且已签的普通签到活动上实测返回）。
+  - `"success2"`：迟到或签到已结束（非正常准时签到成功；官方 H5 提示“已过教师设置的截止时间”）。
+  - `"您已签到过了"`：重复签到（未传 `deviceCode` 时实测返回）。
+  - `"同一设备不允许重复签到"`：同一 `deviceCode` 在同活动中已存在签到记录（既可能因多账号共用设备码，也可能因同账号携带 `deviceCode` 重复提交）。
   - `"签到失败，请重新扫描"` / `"签到失败，请重新扫描。"` / `"fail-need-qrcode"`：二维码 `enc` 缺失、无效或已过期。
-  - `"签到失败[90002]"`：手势/签到码错误、参数不足或活动已不可签（实测见于 `2_3_2`、`2_5_2`）。
+  - `"签到失败[90002]"` / `"验证失败！还剩<N>次签到机会，累计错误5次后锁定签到1小时"`：手势/签到码错误、参数不足或活动不可签。
   - `"距教师指定签到地点<DISTANCE>米，不在可签到范围内。"` / `"errorLocation_<DISTANCE>"` / `"errorLocation3"`：位置坐标超出范围或位置字段缺失。
+  - `"签到环境异常，请重新进入签到页"`：拍照等强校验场景中客户端 `User-Agent` 缺少有效 `(schild:...)` 签名、上下文异常或复用已被服务端风控标记的重复图片 `objectId`。
   - `"validate"` / `"validate_<enc2>"`：触发行为验证码，二次提交须携带 `validate` 与 `enc2`。
   - `"photoAuthError_PCR007"`：拍照签到（`ifphoto=1`，含普通拍照签到及拍照签退 `activeType=74`）缺少有效 `objectId` 或图片鉴权失败。
 
@@ -599,7 +600,8 @@
 1. **手势/签到码前置校验**：`GET https://mobilelearn.chaoxing.com/widget/sign/pcStuSignController/checkSignCode`
    - Query 参数：`activeId`、`signCode`
    - 响应（`200 application/json;charset=UTF-8`）：
-     - 校验失败实测：`{"result":0,"msg":null,"data":null,"errorMsg":"手势不正确"}`（实测对 `otherId=3` 手势与 `otherId=5` 签到码均返回该格式）。
+     - 校验成功实测：`{"result":1,"msg":"验证成功","data":null,"errorMsg":null}`
+     - 校验失败实测：`{"result":0,"msg":null,"data":null,"errorMsg":"验证失败！还剩4次签到机会，累计错误5次后锁定签到1小时"}`（旧版或部分状态返回 `errorMsg: "手势不正确"`）。
 2. **学生签到记录查询 / v2 签到接口**：`GET https://mobilelearn.chaoxing.com/v2/apis/sign/signIn?activeId=<ACTIVE_ID>`
    - 响应（`200 application/json;charset=UTF-8`）：
      - 已存在签到记录且命中返回分支时返回 `result=1, msg="success"` 及 `data` 记录对象（含 `id`, `uid`, `activeId`, `status`, `createtime`, `updatetime`, `name`, `sasort`, `longitude`, `latitude`, `distance`, `distanceStr`, `clientip`, `useragent`, `type`, `submittime`, `schoolname`, `fid`, `deviceCode`, `photoErrorFlag`, `extraJson` 等字段）。
@@ -641,13 +643,38 @@
    - **Endpoint**：
      - `POST https://pan-yz.chaoxing.com/upload`（或官方网盘移动端页面 `POST https://pan-yz.chaoxing.com/upload/uploadfile?uploadtype=normal&prdid=-1&_token=<TOKEN>&puid=<PUID>&fldid=<FLDID>`）
    - **请求格式**：`multipart/form-data`
-     - 表单字段：`puid`（用户 `UID`）、`_token`（上一步取得的 `_token`）、`file`（二进制图片文件）；移动端 `fileList` 亦传 `fldid`（目录 ID）。
+     - 表单字段：`puid`（须为业务 `puid`，即与 Cookie `UID`/`_uid` 一致；若传入不匹配的通行证 `uid` 将返回 `{"result":false,"msg":"错误的_token值：..."}`）、`_token`（上一步取得的 `_token`）、`file`（二进制图片文件）；移动端 `fileList` 亦传 `fldid`（目录 ID）。
      - 若有需求可附带 `p-auth-token` 请求头（取自登录 Cookie `p_auth_token`）。
    - **实测参数校验错误响应（`200 text/html;charset=UTF-8`）**：
      - 缺少/无效 `_token` 时：`{"result":false,"msg":"您的ip：<CLIENT_IP> 不被允许访问"}`
+     - `puid` 与会话不一致时：`{"result":false,"msg":"错误的_token值：<TOKEN>"}`
      - 缺少 `puid` 时：`{"code":-5,"msg":"参数错误, puid不能为空, null","newCode":200008,"result":false}`
      - 缺少 `file` 时：`{"code":-5,"msg":"参数错误, file不能为空","newCode":200008,"result":false}`
-   - **关于成功响应说明**：为避免向测试账号云盘写入垃圾文件，本次未实际上传图片文件；依据官方网盘 `mobile/fileList` 内联脚本逻辑，成功响应 JSON 包含 `result: true` 及 `data.audit`（且 `common.js` 中文件记录使用 `objectId` 字段，对应 `stuSignajax` 接收的 `objectId` 参数）。`objectId` 在上传接口返回 JSON 中位于顶层或 `data` 子对象需以首次真实文件上传响应为准，客户端可兼容读取 `objectId` 与 `data.objectId`。
+   - **成功响应（`200 text/html;charset=UTF-8` 实测）**：
+     ```json
+     {
+       "result": true,
+       "msg": "success",
+       "crc": "<REDACTED_CRC>",
+       "objectId": "<REDACTED_OBJECT_ID>",
+       "resid": 0,
+       "puid": 0,
+       "data": {
+         "disableOpt": false,
+         "resid": 0,
+         "encryptedId": "<REDACTED_ENCRYPTED_ID>",
+         "crc": "<REDACTED_CRC>",
+         "puid": 0,
+         "isfile": true,
+         "pantype": "USER_PAN",
+         "size": 161,
+         "name": "sign_photo.jpg",
+         "objectId": "<REDACTED_OBJECT_ID>",
+         "restype": "RES_TYPE_NORMAL"
+       }
+     }
+     ```
+     `objectId` 同时出现在顶层字段及 `data.objectId` 中。服务端对相同文件哈希去重后返回同一 `objectId`，但在多账号或多次拍照签到中重复提交同一 `objectId` 可能触发重复图片风控并返回 `"签到环境异常，请重新进入签到页"`。
 
 ---
 
@@ -666,10 +693,10 @@
 | 会话过期 | `sso` `userLogin4Uname.do` 鉴权失败 | `200` | 无 Cookie：`{"result":0,"errorMsg":"非法请求,请重新登录(>_<)"}`；无效 Cookie：`{"result":0,"errorMsg":"非法请求2,请重新登录(>_<)"}` | 判定登录态失效 |
 | 会话过期 | `passport2` `getAccountMessage` 失效 | `200` | `{"status":false}` | 判定登录态失效 |
 | 会话过期 | `pan-yz` `/api/token/uservalid` 失效 | `200` | `{"code":-10,"msg":"生成token失败","newCode":200013,"result":false}` | 重新登录或刷新 Cookie 后重试 |
-| 签到业务 | `stuSignajax` 重复签到 | `200` | `"您已签到过了"` | 视为已签到态，不再重复请求 |
-| 签到业务 | `stuSignajax` 缺少/错误手势或签到码 | `200` | `"签到失败[90002]"`（`checkSignCode` 返回 `errorMsg: "手势不正确"`） | 提示用户核对输入或确认活动状态 |
+| 签到业务 | `stuSignajax` 重复签到 / 重复设备 | `200` | 无 `deviceCode`：`"您已签到过了"`；有 `deviceCode`：`"同一设备不允许重复签到"` | 结合 `getAttendInfo` 区分本账号已签与跨账号设备码碰撞 |
+| 签到业务 | `stuSignajax` 缺少/错误手势或签到码 | `200` | `"签到失败[90002]"` / `"验证失败！还剩<N>次签到机会..."`（`checkSignCode` 同格式或 `"手势不正确"`） | 透传剩余次数/锁定提示并引导核对输入 |
 | 签到业务 | `stuSignajax` 二维码过期或无效 | `200` | `"签到失败，请重新扫描"` / `"签到失败，请重新扫描。"` | 提示重新扫描最新二维码 |
 | 签到业务 | `stuSignajax` 超出位置范围 | `200` | `"距教师指定签到地点<X>米，不在可签到范围内。"` | 检查坐标系与定位半径提示 |
-| 签到业务 | `stuSignajax` 拍照鉴权异常 | `200` | `"photoAuthError_PCR007"` | 重新获取 `_token` 并上传有效照片 `objectId` |
+| 签到业务 | `stuSignajax` 拍照鉴权或环境异常 | `200` | `"photoAuthError_PCR007"` / `"签到环境异常，请重新进入签到页"` | 重新获取 `_token` 并上传有效照片 `objectId`，核对 `(schild:...)` 客户端 UA 与 `preSign` 上下文 |
 | 签到业务 | `v2/apis/sign/signIn` 活动已结束 | `200` | `{"result":0,"msg":null,"data":{"extraJson":{}},"errorMsg":"签到已结束，签到失败"}` | 更新本地活动状态为已结束 |
 | 参数异常 | 缺少必填 ID（`activeId` 等）或未传参访问接口 | `405` / `500` | Tengine 默认 `500 Internal Server Error` HTML（`pan-yz /upload` GET 返回 `405`） | 保证必填参数非空与 HTTP Method 正确 |

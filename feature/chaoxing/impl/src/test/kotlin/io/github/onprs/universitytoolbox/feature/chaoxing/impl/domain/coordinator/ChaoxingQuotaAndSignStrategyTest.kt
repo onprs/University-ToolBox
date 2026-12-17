@@ -89,7 +89,11 @@ class ChaoxingQuotaAndSignStrategyTest {
     private var currentSignAjaxResponse: String = "success"
     private var preSignHttpStatus: Int = HTTP_OK
     private var forcedLoginUid: Long? = null
+    private var forcedProfilePuid: Long? = null
     private var profileFid: Long = 100L
+    private var currentCheckSignCodeBody: String = "{\"result\":1}"
+    private var currentAttendInfoBody: String = "{\"result\":1,\"data\":{\"id\":null,\"activeId\":7001,\"status\":0}}"
+    private var recordedPanUploadPuid: String? = null
     private val jitterDelaysRecorded = CopyOnWriteArrayList<Long>()
     private val recordedRequests = CopyOnWriteArrayList<String>()
     private val recordedUserAgents = CopyOnWriteArrayList<Pair<String, String>>()
@@ -1019,6 +1023,107 @@ class ChaoxingQuotaAndSignStrategyTest {
         assertTrue(recordedSignSubmissions.any { it.formParams["deviceCode"] == "OWNER_UNIFIED_DC_888" })
     }
 
+    @Test
+    fun `separates passport accountId from puid for photo upload and stuSignajax`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
+        // 模拟超星账号：Passport uid = 800000001，泛雅 puid / Cookie UID = 900000001
+        forcedLoginUid = 800000001L
+        forcedProfilePuid = 900000001L
+        val bound = accountManager.bindWithPassword("13800000001", "pwd_split") as AccountBindResult.Bound
+        assertEquals("cx_800000001", bound.account.accountId)
+        assertEquals("900000001", bound.account.uid)
+
+        // 拍照签到上传必须携带真实业务 puid（900000001），并按 Cookie UID 纠偏
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 1, needVcode = 0)
+        recordedPanUploadPuid = null
+        recordedSignSubmissions.clear()
+        val photoSummary = batchCoordinator.executeForAccounts(
+            targetAccountIds = listOf(bound.account.accountId),
+            courseName = "数据结构",
+            activityTitle = "课堂拍照",
+            request = SignExecutionRequest(
+                courseId = 2001L,
+                clazzId = 1001L,
+                activeId = 7001L,
+                photoBytes = byteArrayOf(1, 2, 3, 4),
+            ),
+        )
+        assertTrue(photoSummary.reports.single().result is SignExecutionResult.Success)
+        assertEquals("900000001", recordedPanUploadPuid)
+        assertEquals("900000001", recordedSignSubmissions.single().formParams["uid"])
+
+        forcedLoginUid = null
+        forcedProfilePuid = null
+    }
+
+    @Test
+    fun `forwards checkSignCode lock hint uses sign captchaId and guards self duplicate device`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
+        val identity = SignAccountIdentity(
+            accountId = "cx_9801",
+            uid = "9801",
+            fid = "122",
+            maskedAccount = "157****9801",
+            displayName = "测试同学",
+        )
+
+        // 1. 签到码前置校验失败应透传服务端剩余次数与锁定文案
+        currentActiveInfoJson = activeInfoJson(otherId = 5, ifPhoto = 0, needVcode = 0)
+        currentCheckSignCodeBody =
+            """{"result":0,"errorMsg":"验证失败！还剩4次签到机会，累计错误5次后锁定签到1小时"}"""
+        val codeRes = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L, signCode = "9999"),
+        ).result
+        assertTrue(codeRes is SignExecutionResult.Rejected)
+        assertTrue((codeRes as SignExecutionResult.Rejected).message.contains("还剩4次"))
+
+        // 2. 触发行为验证码时应携带签到专用 SIGN_CAPTCHA_ID
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 1)
+        val captchaRes = signDispatcher.dispatch(
+            identity,
+            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        ).result
+        assertTrue(captchaRes is SignExecutionResult.RequiresCaptcha)
+        assertEquals(
+            ChaoxingEndpointConfig.SIGN_CAPTCHA_ID,
+            (captchaRes as SignExecutionResult.RequiresCaptcha).captchaId,
+        )
+
+        // 3. stuSignajax 返回“同一设备不允许重复签到”时：若 getAttendInfo 已签，直接判 AlreadySigned 且保留统一设备码
+        forcedLoginUid = 800000002L
+        forcedProfilePuid = 900000002L
+        val subUrl = ChaoxingSharedAccountCodec.encodeShareUrl(
+            ChaoxingSharedAccountPayload(
+                accountInput = "13800000002",
+                encryptedPassword = ChaoxingLoginCipher.encrypt("pwd_sub"),
+                deviceCode = "SHARED_UNIFIED_DC",
+            ),
+        )
+        val subBound = accountManager.importFromSharedText(subUrl) as AccountBindResult.Bound
+        assertTrue(subBound.account.isUnifiedDeviceCode)
+
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
+        currentSignAjaxResponse = "同一设备不允许重复签到"
+        currentAttendInfoBody = """{"result":1,"data":{"id":901,"activeId":7001,"status":1}}"""
+        val alreadySignedBatch = batchCoordinator.executeForAccounts(
+            targetAccountIds = listOf(subBound.account.accountId),
+            courseName = "数据结构",
+            activityTitle = "课堂签到",
+            request = SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+        )
+        assertTrue(alreadySignedBatch.reports.single().result is SignExecutionResult.AlreadySigned)
+        val subAfter = database.accountDao().getById(subBound.account.accountId)!!
+        assertTrue(subAfter.isUnifiedDeviceCode)
+        assertEquals("SHARED_UNIFIED_DC", subAfter.deviceCode)
+
+        forcedLoginUid = null
+        forcedProfilePuid = null
+        currentCheckSignCodeBody = "{\"result\":1}"
+        currentSignAjaxResponse = "success"
+        currentAttendInfoBody = """{"result":1,"data":{"id":null,"activeId":7001,"status":0}}"""
+    }
+
     private fun configureMockDispatcher() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -1045,16 +1150,23 @@ class ChaoxingQuotaAndSignStrategyTest {
                         }
 
                     path.startsWith("/widget/sign/pcStuSignController/checkSignCode") ->
-                        MockResponse.Builder().code(HTTP_OK).body("{\"result\":1}").build()
+                        MockResponse.Builder().code(HTTP_OK).body(currentCheckSignCodeBody).build()
+
+                    path.startsWith("/v2/apis/sign/getAttendInfo") ->
+                        MockResponse.Builder().code(HTTP_OK).body(currentAttendInfoBody).build()
 
                     path.startsWith("/api/token/uservalid") ->
                         MockResponse.Builder().code(HTTP_OK).body("{\"result\":true,\"_token\":\"tok_123\"}").build()
 
-                    path.startsWith("/upload") ->
+                    path.startsWith("/upload") -> {
+                        val body = request.body?.utf8().orEmpty()
+                        recordedPanUploadPuid = Regex("name=\"puid\"\\r?\\n\\r?\\n([^\\r\\n]+)")
+                            .find(body)?.groupValues?.getOrNull(1)
                         MockResponse.Builder()
                             .code(HTTP_OK)
                             .body("{\"result\":true,\"objectId\":\"obj_photo_99\"}")
                             .build()
+                    }
 
                     path.startsWith("/pptSign/stuSignajax") -> {
                         recordedSignSubmissions += RecordedSignSubmission(
@@ -1079,7 +1191,7 @@ class ChaoxingQuotaAndSignStrategyTest {
     private fun handleMockLogin(request: RecordedRequest): MockResponse {
         val body = request.body?.utf8().orEmpty()
         val uidSuffix = body.hashCode().toUInt().toString().take(4)
-        val uid = forcedLoginUid ?: "90$uidSuffix".toLong()
+        val uid = forcedProfilePuid ?: forcedLoginUid ?: "90$uidSuffix".toLong()
         return MockResponse.Builder()
             .code(HTTP_OK)
             .addHeader("Set-Cookie", "UID=$uid; Path=/")
@@ -1095,12 +1207,13 @@ class ChaoxingQuotaAndSignStrategyTest {
         val uid = forcedLoginUid
             ?: Regex("""UID=(\d+)""").find(cookie)?.groupValues?.get(1)?.toLongOrNull()
             ?: 90001L
+        val puid = forcedProfilePuid ?: uid
         val payload = """
             {
               "result": 1,
               "msg": {
                 "uid": $uid,
-                "puid": $uid,
+                "puid": $puid,
                 "fid": $profileFid,
                 "name": "示例用户$uid",
                 "phone": "13800138000",

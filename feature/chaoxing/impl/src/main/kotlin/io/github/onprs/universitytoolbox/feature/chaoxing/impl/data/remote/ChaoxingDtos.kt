@@ -345,9 +345,14 @@ object ChaoxingProtocolParsers {
     private fun parseUserLoginMsg(msgObj: JsonObject): UserLogin4UnameMsgDto? {
         val uid = msgObj.optLong("uid", "puid") ?: return null
         if (uid <= 0L) return null
+        val fanyaUid = msgObj.optObject("accountInfo")
+            ?.optObject("cx_fanya")
+            ?.optLong("uid", "cxid")
+            ?.takeIf { it > 0L }
+        val resolvedPuid = msgObj.optLong("puid")?.takeIf { it > 0L } ?: fanyaUid ?: uid
         return UserLogin4UnameMsgDto(
             uid = uid,
-            puid = msgObj.optLong("puid") ?: uid,
+            puid = resolvedPuid,
             fid = msgObj.optInt("fid") ?: 0,
             name = msgObj.optNonBlankString("name", "realname"),
             nick = msgObj.optNonBlankString("nick"),

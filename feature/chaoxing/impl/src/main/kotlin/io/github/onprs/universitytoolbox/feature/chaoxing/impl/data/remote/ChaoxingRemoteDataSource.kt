@@ -26,6 +26,8 @@ import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.toRequestBody
 import okio.BufferedSink
 
+data class ChaoxingSignCodeCheckResult(val passed: Boolean, val message: String? = null)
+
 /**
  * `stuSignajax` 统一表单提交参数。
  */
@@ -301,7 +303,8 @@ class ChaoxingRemoteDataSource @Inject constructor(
         uid: String,
         userAgent: String? = null,
     ): AppResult<ChaoxingPreSignPageInfo> = withContext(dispatchers.io) {
-        val url = buildPreSignUrl(courseId = courseId, clazzId = clazzId, activeId = activeId, uid = uid)
+        val effectiveUid = resolveEffectiveUid(accountId, uid)
+        val url = buildPreSignUrl(courseId = courseId, clazzId = clazzId, activeId = activeId, uid = effectiveUid)
 
         val request = Request.Builder()
             .url(url)
@@ -328,13 +331,13 @@ class ChaoxingRemoteDataSource @Inject constructor(
         AppResult.Success(htmlParser.parsePreSignHtml(response.body))
     }
 
-    /** 校验手势或数字签到码前置接口。 */
+    /** 校验手势或数字签到码前置接口，并保留服务端错误次数与锁定提示。 */
     suspend fun checkSignCode(
         accountId: String,
         activeId: Long,
         signCode: String,
         userAgent: String? = null,
-    ): AppResult<Boolean> {
+    ): AppResult<ChaoxingSignCodeCheckResult> {
         return withContext(dispatchers.io) {
             val url = endpointConfig.checkSignCodeUrl.toHttpUrl().newBuilder()
                 .addQueryParameter("activeId", activeId.toString())
@@ -358,7 +361,8 @@ class ChaoxingRemoteDataSource @Inject constructor(
             }
             val dto = ChaoxingProtocolParsers.parseCheckSignCode(response.body)
                 ?: return@withContext AppResult.Failure(DomainError.Network("签到码校验响应解析失败"))
-            AppResult.Success(dto.result == 1)
+            val msg = dto.errorMsg?.takeIf { it.isNotBlank() } ?: dto.msg?.takeIf { it.isNotBlank() }
+            AppResult.Success(ChaoxingSignCodeCheckResult(passed = dto.result == 1, message = msg))
         }
     }
 
@@ -404,9 +408,10 @@ class ChaoxingRemoteDataSource @Inject constructor(
         fileName: String,
         imageBytes: ByteArray,
     ): AppResult<String> = withContext(dispatchers.io) {
+        val effectiveUid = resolveEffectiveUid(accountId, uid)
         val body = MultipartBody.Builder()
             .setType(MultipartBody.FORM)
-            .addFormDataPart("puid", uid)
+            .addFormDataPart("puid", effectiveUid)
             .addFormDataPart("_token", token)
             .addFormDataPart(
                 "file",
@@ -453,15 +458,17 @@ class ChaoxingRemoteDataSource @Inject constructor(
     /** 以标准表单 `POST` 提交签到或签退请求至 `/pptSign/stuSignajax`。 */
     suspend fun submitStuSignAjax(accountId: String, params: StuSignSubmitParams): AppResult<ChaoxingSignRawOutcome> {
         return withContext(dispatchers.io) {
-            val userAgent = params.clientUserAgent?.takeIf { it.isNotBlank() }
+            val effectiveUid = resolveEffectiveUid(accountId, params.uid)
+            val effectiveParams = if (effectiveUid == params.uid) params else params.copy(uid = effectiveUid)
+            val userAgent = effectiveParams.clientUserAgent?.takeIf { it.isNotBlank() }
                 ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT
-            val formBody = buildStuSignFormBody(params, userAgent)
-            val referer = params.refererUrl?.takeIf { it.isNotBlank() }
+            val formBody = buildStuSignFormBody(effectiveParams, userAgent)
+            val referer = effectiveParams.refererUrl?.takeIf { it.isNotBlank() }
                 ?: buildPreSignUrl(
-                    courseId = params.courseId,
-                    clazzId = params.clazzId,
-                    activeId = params.activeId,
-                    uid = params.uid,
+                    courseId = effectiveParams.courseId,
+                    clazzId = effectiveParams.clazzId,
+                    activeId = effectiveParams.activeId,
+                    uid = effectiveParams.uid,
                 ).toString()
 
             val request = Request.Builder()
@@ -596,6 +603,17 @@ class ChaoxingRemoteDataSource @Inject constructor(
             return AppResult.Failure(DomainError.Unauthorized("登录会话已过期，请重新登录"))
         }
         return AppResult.Success(htmlParser.parseCourseListHtml(response.body))
+    }
+
+    internal suspend fun resolveEffectiveUid(accountId: String, fallbackUid: String): String {
+        val cookieUid = cookieVault.getAllCookies(accountId)
+            .firstOrNull { cookie ->
+                cookie.name.equals("UID", ignoreCase = true) || cookie.name == "_uid"
+            }
+            ?.value
+            ?.trim()
+            ?.takeIf { value -> value.toLongOrNull()?.let { it > 0L } == true }
+        return cookieUid ?: fallbackUid
     }
 
     private fun attendCacheKey(accountId: String, activeId: Long): String = "$accountId:$activeId"

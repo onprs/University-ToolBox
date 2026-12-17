@@ -326,7 +326,8 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
             is AppResult.Success -> res.data
             is AppResult.Failure -> return res
         }
-        val canonicalAccountId = "cx_${profile.uid}"
+        val canonicalKey = profile.passportUid.ifBlank { profile.uid }
+        val canonicalAccountId = "cx_$canonicalKey"
         if (expectedCanonicalAccountId != null && canonicalAccountId != expectedCanonicalAccountId) {
             // 身份不一致：只清理本次临时会话，绝不触碰目标账号已存的 Cookie 分区。
             cookieVault.clearAccount(provisionalAccountId)

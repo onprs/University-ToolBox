@@ -56,6 +56,7 @@ data class ChaoxingAccountProfile(
     val schoolName: String,
     val avatarUrl: String,
     val studentCode: String,
+    val passportUid: String = uid,
 )
 
 /**
@@ -403,7 +404,10 @@ object ChaoxingSignResponseParser {
         ),
         OutcomeRule(
             matches = { text ->
-                text.contains(CODE_ERROR_MARKER) || text.contains("手势不正确") || text.contains("签到码")
+                text.contains(CODE_ERROR_MARKER) ||
+                    text.contains("手势不正确") ||
+                    text.contains("签到码") ||
+                    (text.contains("验证失败") && (text.contains("签到机会") || text.contains("锁定签到")))
             },
             factory = { text -> ChaoxingSignRawOutcome.InvalidCode(text) },
         ),
@@ -523,12 +527,13 @@ object ChaoxingDomainMapper {
         endpointConfig: ChaoxingEndpointConfig,
         fallbackPhone: String = "",
     ): ChaoxingAccountProfile {
-        val uidStr = msg.uid.toString()
+        val passportUidStr = msg.uid.toString()
+        val puidStr = msg.puid.takeIf { it > 0L }?.toString() ?: passportUidStr
         val rawPhone = msg.phone.orEmpty().ifBlank { fallbackPhone }
-        val displayName = msg.name.orEmpty().ifBlank { msg.nick.orEmpty().ifBlank { uidStr } }
-        val rawAvatar = msg.pic.orEmpty().ifBlank { endpointConfig.avatarUrl(uidStr) }
+        val displayName = msg.name.orEmpty().ifBlank { msg.nick.orEmpty().ifBlank { puidStr } }
+        val rawAvatar = msg.pic.orEmpty().ifBlank { endpointConfig.avatarUrl(puidStr) }
         return ChaoxingAccountProfile(
-            uid = uidStr,
+            uid = puidStr,
             fid = msg.fid.toString(),
             displayName = displayName,
             nickName = msg.nick.orEmpty().ifBlank { displayName },
@@ -536,6 +541,7 @@ object ChaoxingDomainMapper {
             schoolName = msg.schoolname.orEmpty(),
             avatarUrl = ChaoxingUrlNormalizer.normalizeImageUrl(rawAvatar, endpointConfig.photoBaseUrl),
             studentCode = msg.studentcode.orEmpty(),
+            passportUid = passportUidStr,
         )
     }
 

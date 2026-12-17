@@ -13,6 +13,7 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.Chaoxi
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.NoOpChaoxingAuditSink
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingActiveDetail
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingEndpointConfig
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote.ChaoxingSignType
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.device.ChaoxingDeviceIdentityHelper
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.ratelimit.ChaoxingRateLimitCoordinator
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignAccountIdentity
@@ -317,10 +318,16 @@ class MultiAccountSignCoordinator @Inject constructor(
             currentAccount = accountDao.getById(account.accountId) ?: currentAccount
             outcome = strategyDispatcher.dispatch(account = currentAccount.toIdentity(), request = request)
         }
-        if (outcome.result is SignExecutionResult.DuplicateDeviceCode && !currentAccount.isPrimary) {
-            val rotatedCode = rotateAccountDeviceCode(currentAccount)
-            currentAccount = currentAccount.copy(deviceCode = rotatedCode, isUnifiedDeviceCode = false)
-            outcome = strategyDispatcher.dispatch(account = currentAccount.toIdentity(), request = request)
+        if (outcome.result is SignExecutionResult.DuplicateDeviceCode) {
+            val isRegularAlreadySigned = outcome.environment?.detailSignType != ChaoxingSignType.SIGN_OUT.name &&
+                strategyDispatcher.isAccountAlreadySigned(currentAccount.accountId, request.activeId)
+            if (isRegularAlreadySigned) {
+                outcome = outcome.copy(result = SignExecutionResult.AlreadySigned("您已签到过了"))
+            } else if (!currentAccount.isPrimary) {
+                val rotatedCode = rotateAccountDeviceCode(currentAccount)
+                currentAccount = currentAccount.copy(deviceCode = rotatedCode, isUnifiedDeviceCode = false)
+                outcome = strategyDispatcher.dispatch(account = currentAccount.toIdentity(), request = request)
+            }
         }
         if (outcome.result is SignExecutionResult.SessionExpired) {
             accountDao.updateSessionStatus(

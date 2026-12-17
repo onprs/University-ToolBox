@@ -52,6 +52,7 @@ data class ChaoxingEndpointConfig(
         const val OFFICIAL_PHOTO_BASE = "https://photo.chaoxing.com"
 
         const val DEFAULT_CAPTCHA_ID = "GcXX5vewqE7DezKGlyvleKCnkTglvGpL"
+        const val SIGN_CAPTCHA_ID = "Qt9FIw9o4pwRjOyqM6yizZBh682qN2TU"
         const val DEFAULT_REFER = "http%3A%2F%2Fi.mooc.chaoxing.com"
         const val DEFAULT_APP_TYPE = "15"
         const val DEFAULT_FID = "-1"

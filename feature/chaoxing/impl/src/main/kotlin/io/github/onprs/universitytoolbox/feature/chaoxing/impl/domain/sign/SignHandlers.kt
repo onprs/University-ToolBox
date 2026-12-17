@@ -394,8 +394,10 @@ class CodeAndGestureSignActionHandler @Inject constructor(private val remoteData
                 userAgent = account.clientUserAgent,
             )
         ) {
-            is AppResult.Success -> if (!checkRes.data) {
-                return SignExecutionResult.Rejected("手势或签到码校验未通过")
+            is AppResult.Success -> if (!checkRes.data.passed) {
+                return SignExecutionResult.Rejected(
+                    checkRes.data.message?.takeIf { it.isNotBlank() } ?: "手势或签到码校验未通过",
+                )
             }
 
             is AppResult.Failure -> return checkRes.error.toSignFailure()
@@ -504,6 +506,13 @@ class SignStrategyDispatcher @Inject constructor(
     fun clearWarmUp(accountId: String, activeId: Long, courseId: Long) {
         warmedEnvironments.remove(WarmUpKey(accountId, activeId, courseId))
     }
+
+    /** 只读核实账号在指定活动中是否已处于服务端已签状态，避免将本账号重复提交误判为设备码冲突。 */
+    suspend fun isAccountAlreadySigned(accountId: String, activeId: Long): Boolean =
+        when (val attendRes = remoteDataSource.fetchSignAttendRecord(accountId, activeId)) {
+            is AppResult.Success -> attendRes.data.userStatus.isSignedSuccess
+            is AppResult.Failure -> false
+        }
 
     /**
      * 执行单账号签到：拉取该账号最新活动详情 -> 本地参数校验 -> 预加载并校验环境 -> 路由执行。
@@ -668,7 +677,7 @@ class SignStrategyDispatcher @Inject constructor(
     )
 
     /** 预加载页与提交必须指向同一账号、同一课程、同一班级；只比对页面实际下发的字段。 */
-    private fun validatePreSignEnvironment(
+    private suspend fun validatePreSignEnvironment(
         info: ChaoxingPreSignPageInfo,
         account: SignAccountIdentity,
         request: SignExecutionRequest,
@@ -696,7 +705,7 @@ class SignStrategyDispatcher @Inject constructor(
         return null
     }
 
-    private fun validatePreSignIdentity(
+    private suspend fun validatePreSignIdentity(
         info: ChaoxingPreSignPageInfo,
         account: SignAccountIdentity,
         request: SignExecutionRequest,
@@ -742,9 +751,13 @@ class SignStrategyDispatcher @Inject constructor(
         }
     }
 
-    private fun validatePreSignUid(info: ChaoxingPreSignPageInfo, account: SignAccountIdentity): SignExecutionResult? {
+    private suspend fun validatePreSignUid(
+        info: ChaoxingPreSignPageInfo,
+        account: SignAccountIdentity,
+    ): SignExecutionResult? {
         val pagePuid = info.puid?.takeIf { it > 0L } ?: return null
-        val uid = account.uid.toLongOrNull() ?: return null
+        val effectiveUid = remoteDataSource.resolveEffectiveUid(account.accountId, account.uid)
+        val uid = effectiveUid.toLongOrNull() ?: return null
         return if (pagePuid != uid) {
             SignExecutionResult.Rejected("签到页身份与当前账号不一致，请重新登录后重试")
         } else {
@@ -782,7 +795,7 @@ class SignStrategyDispatcher @Inject constructor(
             SignExecutionResult.Rejected("签到活动尚未开始")
         detail.requiresCaptcha && request.captchaValidate.isNullOrBlank() ->
             SignExecutionResult.RequiresCaptcha(
-                captchaId = ChaoxingEndpointConfig.DEFAULT_CAPTCHA_ID,
+                captchaId = ChaoxingEndpointConfig.SIGN_CAPTCHA_ID,
                 activeId = detail.activeId,
                 message = "服务端触发行为验证码校验，请完成验证后继续",
             )

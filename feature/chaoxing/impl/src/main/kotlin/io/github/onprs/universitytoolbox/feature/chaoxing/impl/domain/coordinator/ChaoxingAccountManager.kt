@@ -354,13 +354,15 @@ class ChaoxingAccountManager @Inject constructor(
         val isUsableFid = resolvedFid.isNotEmpty() &&
             resolvedFid != "0" &&
             resolvedFid != ChaoxingEndpointConfig.DEFAULT_FID
-        if (!isUsableFid || resolvedFid == ready.fid) {
+        val targetFid = if (isUsableFid) resolvedFid else ready.fid
+        val targetUid = profile.uid.trim().takeIf { it.isNotEmpty() && it != "0" } ?: ready.uid
+        if (targetFid == ready.fid && targetUid == ready.uid) {
             return
         }
         accountDao.updateIdentity(
             accountId = accountId,
-            uid = profile.uid,
-            fid = resolvedFid,
+            uid = targetUid,
+            fid = targetFid,
             displayName = profile.displayName.ifBlank { ready.displayName },
             schoolName = profile.schoolName.ifBlank { ready.schoolName },
         )

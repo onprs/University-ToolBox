@@ -136,7 +136,7 @@ internal fun ChaoxingSignRawOutcome.toExecutionResult(activeId: Long): SignExecu
     is ChaoxingSignRawOutcome.Success -> SignExecutionResult.Success(message)
     is ChaoxingSignRawOutcome.AlreadySigned -> SignExecutionResult.AlreadySigned(message)
     is ChaoxingSignRawOutcome.RequiresCaptcha -> SignExecutionResult.RequiresCaptcha(
-        captchaId = ChaoxingEndpointConfig.DEFAULT_CAPTCHA_ID,
+        captchaId = ChaoxingEndpointConfig.SIGN_CAPTCHA_ID,
         activeId = activeId,
         message = message,
         enc2 = enc2,

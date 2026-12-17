@@ -528,4 +528,57 @@ class ChaoxingProtocolParserTest {
         val loginHtml = """<!DOCTYPE html><html><head><title>用户登录</title></head><body>/fanyalogin</body></html>"""
         assertTrue(ChaoxingSafeJson.looksLikeLoginHtml(loginHtml))
     }
+
+    @Test
+    fun `maps split passport uid vs fanya puid and parses live stuSignajax error responses`() {
+        val splitUserJson = """
+            {
+              "result": 1,
+              "msg": {
+                "uid": 800000001,
+                "puid": 900000001,
+                "fid": 122,
+                "name": "测试同学",
+                "phone": "13800000001",
+                "accountInfo": {
+                  "cx_fanya": {
+                    "uid": 900000001
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+        val parsedUser = ChaoxingProtocolParsers.parseUserLogin4Uname(splitUserJson)!!
+        val profile = ChaoxingDomainMapper.toAccountProfile(parsedUser.msg!!, endpointConfig)
+        assertEquals("900000001", profile.uid)
+        assertEquals("800000001", profile.passportUid)
+        assertEquals("https://photo.chaoxing.com/p/900000001_80", profile.avatarUrl)
+
+        val panUploadJson = """
+            {
+              "result": true,
+              "msg": "success",
+              "objectId": "obj_top_001",
+              "puid": 900000001,
+              "data": {
+                "objectId": "obj_top_001",
+                "puid": 900000001,
+                "isfile": true
+              }
+            }
+        """.trimIndent()
+        val panRes = ChaoxingProtocolParsers.parsePanUpload(panUploadJson)!!
+        assertTrue(panRes.result)
+        assertEquals("obj_top_001", panRes.objectId)
+        assertEquals("obj_top_001", panRes.data?.objectId)
+
+        val attemptErr = ChaoxingSignResponseParser.parse(
+            "验证失败！还剩4次签到机会，累计错误5次后锁定签到1小时",
+        )
+        assertTrue(attemptErr is ChaoxingSignRawOutcome.InvalidCode)
+        assertTrue((attemptErr as ChaoxingSignRawOutcome.InvalidCode).message.contains("还剩4次"))
+
+        val envErr = ChaoxingSignResponseParser.parse("签到环境异常，请重新进入签到页")
+        assertTrue(envErr is ChaoxingSignRawOutcome.Rejected)
+    }
 }
