@@ -19,6 +19,8 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.ChaoxingStudy
 import io.github.onprs.universitytoolbox.feature.gpa.api.GPA_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.gpa.api.GpaNavKey
 import io.github.onprs.universitytoolbox.feature.home.navigation.HomeNavKey
+import io.github.onprs.universitytoolbox.feature.pocketuni.api.POCKETUNI_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.pocketuni.api.PocketUniNavKey
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QR_CODE_STUDIO_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QrCodeStudioNavKey
 import io.github.onprs.universitytoolbox.feature.settings.navigation.SettingsNavKey
@@ -298,6 +300,31 @@ class AppNavigationGateTest {
         assertEquals(listOf<NavKey>(HomeNavKey), (evicted.phase as GateUiPhase.Unlocked).backStack)
     }
 
+    @Test
+    fun `pocketuni requires standard tier and evicts active route on remote disable`() {
+        val freeState = LicenseState.Unlocked(entitlement(LicenseTier.FREE))
+        val fakeEngine = FakeLicenseEngine(freeState)
+        val gate = createGate(fakeEngine)
+        gate.syncState(freeState, emptyMap())
+
+        val denied = gate.openToolByEntryKey(PocketUniNavKey.Home)
+        assertEquals(
+            listOf<NavKey>(HomeNavKey, UnlockNavKey(manageMode = true)),
+            (denied.phase as GateUiPhase.Unlocked).backStack,
+        )
+
+        val standardState = LicenseState.Unlocked(entitlement(LicenseTier.STANDARD))
+        fakeEngine.emitState(standardState)
+        val upgraded = gate.syncState(standardState, emptyMap())
+        assertEquals(
+            listOf<NavKey>(HomeNavKey, PocketUniNavKey.Home),
+            (upgraded.phase as GateUiPhase.Unlocked).backStack,
+        )
+
+        val evicted = gate.syncState(standardState, mapOf(POCKETUNI_TOOL_ID to "Maintenance"))
+        assertEquals(listOf<NavKey>(HomeNavKey), (evicted.phase as GateUiPhase.Unlocked).backStack)
+    }
+
     private fun createGate(
         engine: FakeLicenseEngine,
         gateClock: TimeProvider = TimeProvider { FIXED_EPOCH_SEC * 1_000L },
@@ -340,6 +367,15 @@ class AppNavigationGateTest {
                     requiredTier = LicenseTier.PRO,
                     scopeId = CHAOXING_STUDY_TOOL_ID,
                     entryKey = ChaoxingStudyNavKey.StudyHub,
+                ),
+                ToolDescriptor(
+                    id = POCKETUNI_TOOL_ID,
+                    titleRes = 9,
+                    descriptionRes = 10,
+                    category = ToolCategory.ACADEMIC,
+                    requiredTier = LicenseTier.STANDARD,
+                    scopeId = POCKETUNI_TOOL_ID,
+                    entryKey = PocketUniNavKey.Home,
                 ),
             ),
         )

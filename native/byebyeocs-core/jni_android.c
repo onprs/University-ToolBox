@@ -13,6 +13,7 @@ static jmethodID g_mid_host_http_cancel = NULL;
 static jmethodID g_mid_cache_load = NULL;
 static jmethodID g_mid_cache_store = NULL;
 static jmethodID g_mid_host_event = NULL;
+static jmethodID g_mid_pocketuni_event = NULL;
 static pthread_key_t g_detach_key;
 static pthread_once_t g_detach_once = PTHREAD_ONCE_INIT;
 
@@ -114,8 +115,12 @@ jint byebyeocs_jni_init(JavaVM* vm) {
     g_mid_host_event = (*env)->GetStaticMethodID(
         env, g_bridge_cls, "onHostEvent", "(J[B)V"
     );
+    g_mid_pocketuni_event = (*env)->GetStaticMethodID(
+        env, g_bridge_cls, "onPocketUniEvent", "(J[B)V"
+    );
     if (g_mid_host_http == NULL || g_mid_host_http_cancel == NULL ||
-        g_mid_cache_load == NULL || g_mid_cache_store == NULL || g_mid_host_event == NULL) {
+        g_mid_cache_load == NULL || g_mid_cache_store == NULL ||
+        g_mid_host_event == NULL || g_mid_pocketuni_event == NULL) {
         if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
         (*env)->DeleteGlobalRef(env, g_bridge_cls);
         g_bridge_cls = NULL;
@@ -124,6 +129,7 @@ jint byebyeocs_jni_init(JavaVM* vm) {
         g_mid_cache_load = NULL;
         g_mid_cache_store = NULL;
         g_mid_host_event = NULL;
+        g_mid_pocketuni_event = NULL;
         return JNI_ERR;
     }
     return JNI_VERSION_1_6;
@@ -321,6 +327,27 @@ void byebyeocs_jni_host_event(
         return;
     }
     (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_host_event, (jlong)handle, jev);
+    (*env)->DeleteLocalRef(env, jev);
+    if ((*env)->ExceptionCheck(env)) {
+        (*env)->ExceptionClear(env);
+    }
+}
+
+void byebyeocs_jni_pocketuni_event(
+    int64_t handle,
+    const unsigned char* event_bytes,
+    int event_len
+) {
+    JNIEnv* env = acquire_jni_env();
+    if (env == NULL || g_bridge_cls == NULL || g_mid_pocketuni_event == NULL) {
+        return;
+    }
+    jbyteArray jev = byebyeocs_jbytes_new(env, event_bytes, event_len);
+    if (jev == NULL) {
+        if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+        return;
+    }
+    (*env)->CallStaticVoidMethod(env, g_bridge_cls, g_mid_pocketuni_event, (jlong)handle, jev);
     (*env)->DeleteLocalRef(env, jev);
     if ((*env)->ExceptionCheck(env)) {
         (*env)->ExceptionClear(env);

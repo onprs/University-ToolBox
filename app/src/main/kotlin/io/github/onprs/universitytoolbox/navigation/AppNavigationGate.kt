@@ -14,6 +14,8 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.api.ChaoxingNavKey
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.CHAOXING_STUDY_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.ChaoxingStudyNavKey
 import io.github.onprs.universitytoolbox.feature.home.navigation.HomeNavKey
+import io.github.onprs.universitytoolbox.feature.pocketuni.api.POCKETUNI_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.pocketuni.api.PocketUniNavKey
 import io.github.onprs.universitytoolbox.feature.settings.navigation.SettingsNavKey
 import io.github.onprs.universitytoolbox.feature.unlock.navigation.UnlockNavKey
 import javax.inject.Inject
@@ -237,7 +239,8 @@ class AppNavigationGate(
         val descriptor = toolRegistry.allTools().firstOrNull { candidate ->
             candidate.entryKey == activeKey ||
                 (activeKey is ChaoxingNavKey && candidate.id == CHAOXING_TOOL_ID) ||
-                (activeKey is ChaoxingStudyNavKey && candidate.id == CHAOXING_STUDY_TOOL_ID)
+                (activeKey is ChaoxingStudyNavKey && candidate.id == CHAOXING_STUDY_TOOL_ID) ||
+                (activeKey is PocketUniNavKey && candidate.id == POCKETUNI_TOOL_ID)
         } ?: return
         val decision = licenseCoordinator.evaluateAccess(
             target = descriptor,

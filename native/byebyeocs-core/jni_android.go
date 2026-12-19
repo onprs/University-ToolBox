@@ -125,6 +125,15 @@ func registerJNIHooks() {
 		defer C.free(unsafe.Pointer(cEv))
 		C.byebyeocs_jni_host_event(C.int64_t(handle), cEv, C.int(len(eventJSON)))
 	})
+
+	setPocketUniEventSink(func(handle int64, eventJSON []byte) {
+		if len(eventJSON) == 0 {
+			return
+		}
+		cEv := (*C.uchar)(C.CBytes(eventJSON))
+		defer C.free(unsafe.Pointer(cEv))
+		C.byebyeocs_jni_pocketuni_event(C.int64_t(handle), cEv, C.int(len(eventJSON)))
+	})
 }
 
 //export JNI_OnLoad
@@ -270,4 +279,84 @@ func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBri
 	_ = env
 	_ = cls
 	coreTikuCloseRuntime(int64(handle))
+}
+
+//export Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuCreateEngine
+func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuCreateEngine(
+	env *C.JNIEnv, cls C.jclass, configJSON C.jbyteArray,
+) C.jbyteArray {
+	_ = cls
+	return goBytesToJByteArray(env, corePuCreateEngine(jbyteArrayToGoBytes(env, configJSON)))
+}
+
+//export Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuInvoke
+func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuInvoke(
+	env *C.JNIEnv, cls C.jclass, handle C.jlong, callID C.jbyteArray, method C.jbyteArray, payloadJSON C.jbyteArray,
+) C.jbyteArray {
+	_ = cls
+	res := corePuInvoke(
+		int64(handle),
+		string(jbyteArrayToGoBytes(env, callID)),
+		string(jbyteArrayToGoBytes(env, method)),
+		jbyteArrayToGoBytes(env, payloadJSON),
+	)
+	return goBytesToJByteArray(env, res)
+}
+
+//export Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuCancel
+func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuCancel(
+	env *C.JNIEnv, cls C.jclass, handle C.jlong, callID C.jbyteArray,
+) C.jboolean {
+	_ = cls
+	if corePuCancel(int64(handle), string(jbyteArrayToGoBytes(env, callID))) {
+		return C.JNI_TRUE
+	}
+	return C.JNI_FALSE
+}
+
+//export Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuStartJob
+func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuStartJob(
+	env *C.JNIEnv, cls C.jclass, handle C.jlong, method C.jbyteArray, paramsJSON C.jbyteArray,
+) C.jbyteArray {
+	_ = cls
+	res := corePuStartJob(
+		int64(handle),
+		string(jbyteArrayToGoBytes(env, method)),
+		jbyteArrayToGoBytes(env, paramsJSON),
+	)
+	return goBytesToJByteArray(env, res)
+}
+
+//export Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuPollEvents
+func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuPollEvents(
+	env *C.JNIEnv, cls C.jclass, handle C.jlong, jobID C.jbyteArray, afterSeq C.jlong, waitMs C.jlong,
+) C.jbyteArray {
+	_ = cls
+	res := corePuPollEvents(
+		int64(handle),
+		string(jbyteArrayToGoBytes(env, jobID)),
+		int64(afterSeq),
+		int64(waitMs),
+	)
+	return goBytesToJByteArray(env, res)
+}
+
+//export Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuStopJob
+func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuStopJob(
+	env *C.JNIEnv, cls C.jclass, handle C.jlong, jobID C.jbyteArray,
+) C.jbyteArray {
+	_ = cls
+	res := corePuStopJob(
+		int64(handle),
+		string(jbyteArrayToGoBytes(env, jobID)),
+	)
+	return goBytesToJByteArray(env, res)
+}
+
+//export Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuCloseEngine
+func Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuCloseEngine(
+	env *C.JNIEnv, cls C.jclass, handle C.jlong,
+) C.jbyteArray {
+	_ = cls
+	return goBytesToJByteArray(env, corePuCloseEngine(int64(handle)))
 }

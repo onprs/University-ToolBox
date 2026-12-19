@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="pocketuni_tool_title">PocketUni Assistant</string>
+    <string name="pocketuni_tool_description">Second-classroom activities, registration, credits, and timed auto-grab</string>
+
+    <string name="pocketuni_nav_back">Back</string>
+    <string name="pocketuni_nav_accounts">Accounts</string>
+    <string name="pocketuni_nav_refresh">Refresh</string>
+    <string name="pocketuni_nav_calibrate_clock">Sync Clock</string>
+    <string name="pocketuni_nav_new_grab">New Grab Task</string>
+
+    <string name="pocketuni_tab_activities">Activities</string>
+    <string name="pocketuni_tab_mine">Mine</string>
+    <string name="pocketuni_tab_credits">Credits</string>
+    <string name="pocketuni_tab_grab">Auto Grab</string>
+
+    <string name="pocketuni_no_account_title">No PocketUni Account Connected</string>
+    <string name="pocketuni_no_account_desc">Sign in with your school and PocketUni credentials to browse activities, check credits, and schedule auto-grab tasks.</string>
+    <string name="pocketuni_action_add_account">Sign In Account</string>
+
+    <string name="pocketuni_accounts_title">PocketUni Accounts</string>
+    <string name="pocketuni_accounts_school_label">School</string>
+    <string name="pocketuni_accounts_school_hint">Search school name or abbreviation</string>
+    <string name="pocketuni_accounts_username_label">Student ID / Account</string>
+    <string name="pocketuni_accounts_password_label">Password</string>
+    <string name="pocketuni_accounts_device_label">Device Type</string>
+    <string name="pocketuni_accounts_device_android">Android</string>
+    <string name="pocketuni_accounts_device_pc">PC</string>
+    <string name="pocketuni_accounts_login_button">Sign In</string>
+    <string name="pocketuni_accounts_signing_in">Signing in…</string>
+    <string name="pocketuni_accounts_saved_header">Saved Accounts</string>
+    <string name="pocketuni_accounts_active_badge">Active</string>
+    <string name="pocketuni_accounts_switch">Use</string>
+    <string name="pocketuni_accounts_clock_offset">Clock offset: %1$d ms</string>
+    <string name="pocketuni_accounts_remove">Remove</string>
+    <string name="pocketuni_accounts_remove_confirm_title">Remove Account</string>
+    <string name="pocketuni_accounts_remove_confirm_msg">Sign out and delete saved credentials and grab history for %1$s?</string>
+    <string name="pocketuni_accounts_mobile_verify_title">Phone Verification Required</string>
+    <string name="pocketuni_accounts_mobile_verify_desc">This account (%1$s) requires mobile number confirmation (%2$s) in the official PocketUni app or web portal before signing in here.</string>
+
+    <string name="pocketuni_search_activity_hint">Search activity title</string>
+    <string name="pocketuni_filter_all">All</string>
+    <string name="pocketuni_filter_upcoming">Upcoming</string>
+    <string name="pocketuni_filter_ongoing">In Progress</string>
+    <string name="pocketuni_filter_ended">Ended</string>
+    <string name="pocketuni_sort_default">Default</string>
+    <string name="pocketuni_sort_starting_soon">Starting Soon</string>
+    <string name="pocketuni_sort_popular">Most Popular</string>
+    <string name="pocketuni_filter_more">More Filters</string>
+    <string name="pocketuni_filter_reset">Reset</string>
+    <string name="pocketuni_load_more">Load More</string>
+    <string name="pocketuni_empty_activities">No activities found</string>
+    <string name="pocketuni_empty_activities_desc">Try adjusting your search keywords or filter options.</string>
+    <string name="pocketuni_credit_badge">%1$.2f Credits</string>
+    <string name="pocketuni_quota_badge">%1$d/%2$d</string>
+    <string name="pocketuni_quota_unlimited">%1$d joined</string>
+
+    <string name="pocketuni_mine_joined">My Activities</string>
+    <string name="pocketuni_mine_collected">Collected</string>
+    <string name="pocketuni_mine_sign_in">Sign-In Todo</string>
+    <string name="pocketuni_mine_sign_out">Sign-Out Todo</string>
+    <string name="pocketuni_mine_can_sign">Ready to Sign</string>
+    <string name="pocketuni_mine_empty">No records in this category</string>
+
+    <string name="pocketuni_detail_title">Activity Details</string>
+    <string name="pocketuni_detail_join">Join Now</string>
+    <string name="pocketuni_detail_cancel">Cancel Registration</string>
+    <string name="pocketuni_detail_cancel_apply">Apply to Withdraw</string>
+    <string name="pocketuni_detail_collect">Collect</string>
+    <string name="pocketuni_detail_uncollect">Collected</string>
+    <string name="pocketuni_detail_schedule_grab">Timed Auto Grab</string>
+    <string name="pocketuni_detail_tab_overview">Overview</string>
+    <string name="pocketuni_detail_tab_news">Notices</string>
+    <string name="pocketuni_detail_tab_members">Members</string>
+    <string name="pocketuni_detail_tab_evaluates">Reviews</string>
+    <string name="pocketuni_detail_join_time">Registration</string>
+    <string name="pocketuni_detail_event_time">Event Time</string>
+    <string name="pocketuni_detail_address">Location</string>
+    <string name="pocketuni_detail_organizer">Organizer</string>
+    <string name="pocketuni_detail_contact">Contact</string>
+    <string name="pocketuni_detail_description">Description</string>
+    <string name="pocketuni_detail_materials_title">Registration Materials</string>
+    <string name="pocketuni_detail_materials_submit">Submit &amp; Join</string>
+    <string name="pocketuni_detail_material_required">Required</string>
+    <string name="pocketuni_detail_material_attachment_hint">Attachment URL (comma-separated)</string>
+    <string name="pocketuni_detail_cancel_reason_title">Withdrawal Reason</string>
+    <string name="pocketuni_detail_cancel_reason_hint">Enter your reason for withdrawing</string>
+    <string name="pocketuni_detail_evaluate_action">Write Review</string>
+    <string name="pocketuni_detail_evaluate_title">Submit Activity Review</string>
+    <string name="pocketuni_detail_evaluate_star">Rating: %1$.0f / 5</string>
+    <string name="pocketuni_detail_evaluate_content_hint">Share your feedback on this activity</string>
+    <string name="pocketuni_detail_empty_news">No notices published yet</string>
+    <string name="pocketuni_detail_empty_members">No member records available</string>
+    <string name="pocketuni_detail_empty_evaluates">No reviews yet</string>
+
+    <string name="pocketuni_credit_total">Total Credits</string>
+    <string name="pocketuni_credit_activity">Activity Credits</string>
+    <string name="pocketuni_credit_apply">Achievement Credits</string>
+    <string name="pocketuni_credit_rank">Rank #%1$d (Top %2$d%%)</string>
+    <string name="pocketuni_credit_hours">Hours: %1$.1f h · %2$d events</string>
+    <string name="pocketuni_credit_section_modules">Credit Modules</string>
+    <string name="pocketuni_credit_tab_activity_records">Activity Records</string>
+    <string name="pocketuni_credit_tab_apply_records">Achievement Records</string>
+    <string name="pocketuni_credit_empty_records">No credit records yet</string>
+
+    <string name="pocketuni_grab_empty_title">No Auto-Grab Tasks</string>
+    <string name="pocketuni_grab_empty_desc">Create a timed grab task by activity ID or keyword filter to register right when slots open.</string>
+    <string name="pocketuni_grab_create_action">Create Grab Task</string>
+    <string name="pocketuni_grab_clear_finished">Clear History</string>
+    <string name="pocketuni_grab_stop">Stop</string>
+    <string name="pocketuni_grab_view_events">Logs</string>
+    <string name="pocketuni_grab_events_title">Task Event Log</string>
+    <string name="pocketuni_grab_events_empty">Waiting for task events…</string>
+    <string name="pocketuni_grab_status_running">Running</string>
+    <string name="pocketuni_grab_status_completed">Completed</string>
+    <string name="pocketuni_grab_status_cancelled">Stopped</string>
+    <string name="pocketuni_grab_status_failed">Failed</string>
+    <string name="pocketuni_grab_dry_run_badge">Dry Run</string>
+    <string name="pocketuni_grab_stats_summary">Scheduled %1$d · Joined %2$d · Attempts %3$d · Failed %4$d</string>
+
+    <string name="pocketuni_grab_config_title">Configure Auto Grab</string>
+    <string name="pocketuni_grab_mode_ids">By Activity IDs</string>
+    <string name="pocketuni_grab_mode_filter">By Keyword Monitor</string>
+    <string name="pocketuni_grab_task_name_label">Task Name (Optional)</string>
+    <string name="pocketuni_grab_ids_label">Activity IDs (comma or newline separated)</string>
+    <string name="pocketuni_grab_include_label">Include Keywords (comma separated)</string>
+    <string name="pocketuni_grab_exclude_label">Exclude Keywords (comma separated)</string>
+    <string name="pocketuni_grab_poll_interval_label">Poll Interval (ms)</string>
+    <string name="pocketuni_grab_retry_interval_label">Retry Interval (ms)</string>
+    <string name="pocketuni_grab_retry_window_label">Retry Window (ms)</string>
+    <string name="pocketuni_grab_pre_start_label">Pre-Start Lead (ms)</string>
+    <string name="pocketuni_grab_max_attempts_label">Max Attempts (0 = Unlimited)</string>
+    <string name="pocketuni_grab_sync_time">Auto-calibrate server clock before start</string>
+    <string name="pocketuni_grab_dry_run">Dry-run mode (do not actually register)</string>
+    <string name="pocketuni_grab_once">Run single scan pass only</string>
+    <string name="pocketuni_grab_materials_section">Pre-filled Registration Materials</string>
+    <string name="pocketuni_grab_start_button">Start Auto Grab</string>
+
+    <string name="pocketuni_common_confirm">Confirm</string>
+    <string name="pocketuni_common_cancel">Cancel</string>
+    <string name="pocketuni_common_close">Close</string>
+    <string name="pocketuni_common_delete">Delete</string>
+    <string name="pocketuni_common_retry">Retry</string>
+
+    <string name="pocketuni_detail_action_unavailable">Unavailable</string>
+
+    <string name="pocketuni_error_access_denied">PocketUni Assistant requires Standard tier or higher.</string>
+    <string name="pocketuni_error_login_required">Please sign in to a PocketUni account first.</string>
+    <string name="pocketuni_error_account_not_found">PocketUni account not found.</string>
+    <string name="pocketuni_error_invalid_login_input">Please select a school and enter your account and password.</string>
+    <string name="pocketuni_error_account_quota_exceeded">Current license supports up to %1$d accounts. Remove an existing account or upgrade your license.</string>
+    <string name="pocketuni_error_credential_encrypt_failed">Failed to encrypt account credentials.</string>
+    <string name="pocketuni_error_token_encrypt_failed">Failed to encrypt session token.</string>
+    <string name="pocketuni_error_mobile_verification">This account requires mobile verification in the official PocketUni app before signing in.</string>
+    <string name="pocketuni_error_unauthorized">Session expired. Please sign in again.</string>
+    <string name="pocketuni_error_rate_limited">Too many requests. Please try again later.</string>
+    <string name="pocketuni_error_timeout">Network request timed out. Please check your connection and retry.</string>
+    <string name="pocketuni_error_cancelled">Operation cancelled.</string>
+    <string name="pocketuni_error_native_unavailable">PocketUni engine is unavailable.</string>
+    <string name="pocketuni_error_protocol">Failed to parse response data.</string>
+    <string name="pocketuni_error_generic">Operation failed. Please try again later.</string>
+    <string name="pocketuni_error_select_school">Please select your school from the search results.</string>
+    <string name="pocketuni_error_enter_credentials">Please enter both student ID and password.</string>
+    <string name="pocketuni_error_invalid_activity_ids">Please enter at least one valid positive activity ID.</string>
+    <string name="pocketuni_error_material_required">Please complete required field: %1$s</string>
+    <string name="pocketuni_error_material_invalid_url">Please enter valid http/https attachment URL(s) for: %1$s</string>
+    <string name="pocketuni_error_materials_incomplete">Please complete all required registration materials.</string>
+    <string name="pocketuni_error_cancel_reason_required">Please enter a reason for withdrawal.</string>
+    <string name="pocketuni_error_evaluate_content_required">Please enter review content.</string>
+
+    <string name="pocketuni_msg_login_success">Signed in as %1$s</string>
+    <string name="pocketuni_msg_account_switched">Active account switched</string>
+    <string name="pocketuni_msg_account_removed">Account removed</string>
+    <string name="pocketuni_msg_clock_calibrated">Server clock synced (offset %1$d ms)</string>
+    <string name="pocketuni_msg_grab_stopped">Auto-grab task stopped</string>
+    <string name="pocketuni_msg_join_success">Registered successfully</string>
+    <string name="pocketuni_msg_cancel_success">Registration cancelled</string>
+    <string name="pocketuni_msg_cancel_apply_submitted">Withdrawal application submitted</string>
+    <string name="pocketuni_msg_collected">Activity collected</string>
+    <string name="pocketuni_msg_uncollected">Removed from collections</string>
+    <string name="pocketuni_msg_evaluate_submitted">Review submitted</string>
+
+    <string name="pocketuni_grab_msg_monitoring_dry_run">Dry-run monitoring active</string>
+    <string name="pocketuni_grab_msg_monitoring_waiting">Monitoring and waiting</string>
+    <string name="pocketuni_grab_msg_stopped_manual">Stopped manually</string>
+    <string name="pocketuni_grab_msg_stopped_access_revoked">Stopped because license or service access changed</string>
+    <string name="pocketuni_grab_msg_stopped_account_removed">Stopped because account was removed</string>
+    <string name="pocketuni_grab_msg_stopped_app_restarted">Stopped after application restart</string>
+    <string name="pocketuni_grab_msg_stopped_notification">Stopped from notification</string>
+    <string name="pocketuni_grab_msg_stopped_timeout">Background time limit reached (stopped safely)</string>
+    <string name="pocketuni_grab_title_single">Activity #%1$d</string>
+    <string name="pocketuni_grab_title_multi">%1$d Selected Activities</string>
+    <string name="pocketuni_grab_title_keywords">Keywords: %1$s</string>
+    <string name="pocketuni_grab_title_all">All Open Activities Monitor</string>
+
+    <string name="pocketuni_grab_event_scheduled">Scheduled</string>
+    <string name="pocketuni_grab_event_joined">Joined</string>
+    <string name="pocketuni_grab_event_dry_run">Dry Run</string>
+    <string name="pocketuni_grab_event_skipped">Skipped</string>
+    <string name="pocketuni_grab_event_material_required">Materials Required</string>
+    <string name="pocketuni_grab_event_attempt_failed">Attempt Retrying</string>
+    <string name="pocketuni_grab_event_failed">Failed</string>
+    <string name="pocketuni_grab_event_clock_calibrated">Clock Synced</string>
+    <string name="pocketuni_grab_event_info">Info</string>
+    <string name="pocketuni_grab_event_completed">Completed</string>
+    <string name="pocketuni_grab_event_cancelled">Stopped</string>
+    <string name="pocketuni_grab_event_job_failed">Task Error</string>
+    <string name="pocketuni_grab_event_other">Update</string>
+
+    <string name="pocketuni_grab_event_msg_scheduled">Added to timed trigger queue</string>
+    <string name="pocketuni_grab_event_msg_joined">Registration succeeded</string>
+    <string name="pocketuni_grab_event_msg_dry_run">Dry run triggered (not submitted)</string>
+    <string name="pocketuni_grab_event_msg_skipped">Skipped</string>
+    <string name="pocketuni_grab_event_msg_material_required">Registration materials required</string>
+    <string name="pocketuni_grab_event_msg_failed">Registration failed</string>
+    <string name="pocketuni_grab_event_msg_completed">Task completed</string>
+    <string name="pocketuni_grab_event_msg_cancelled">Task stopped</string>
+    <string name="pocketuni_grab_event_msg_job_failed">Task ended with error</string>
+    <string name="pocketuni_grab_event_msg_clock_calibrated">Clock synced (offset %1$d ms)</string>
+    <string name="pocketuni_grab_event_msg_attempt_failed">Attempt #%1$d failed, retrying</string>
+
+    <string name="pocketuni_notification_title">PocketUni Auto Grab</string>
+    <string name="pocketuni_notification_running">Monitoring activities…</string>
+    <string name="pocketuni_notification_status">%1$d running · %2$d joined · %3$s</string>
+    <string name="pocketuni_action_stop_all">Stop All</string>
+    <string name="pocketuni_channel_name">PocketUni Auto-Grab Service</string>
+    <string name="pocketuni_timeout_channel_name">PocketUni Auto-Grab Alerts</string>
+    <string name="pocketuni_timeout_title">Auto-Grab Paused by System Limit</string>
+    <string name="pocketuni_timeout_desc">Background time limit reached. Open PocketUni Assistant to restart if needed.</string>
+</resources>

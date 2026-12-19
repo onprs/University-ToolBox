@@ -11,6 +11,9 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.di.ChaoxingS
 import io.github.onprs.universitytoolbox.feature.gpa.api.GPA_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.gpa.api.GpaNavKey
 import io.github.onprs.universitytoolbox.feature.gpa.impl.di.GpaModule
+import io.github.onprs.universitytoolbox.feature.pocketuni.api.POCKETUNI_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.pocketuni.api.PocketUniNavKey
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.di.PocketUniModule
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QR_CODE_STUDIO_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QrCodeStudioNavKey
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.impl.di.QrCodeStudioModule
@@ -28,15 +31,22 @@ class AppAssemblyValidationTest {
         val descriptors = setOf(
             ChaoxingModule.provideChaoxingToolDescriptor(),
             ChaoxingStudyModule.provideChaoxingStudyToolDescriptor(),
+            PocketUniModule.providePocketUniToolDescriptor(),
             GpaModule.provideGpaToolDescriptor(),
             QrCodeStudioModule.provideQrCodeStudioToolDescriptor(),
         )
         val registry = DefaultToolRegistry(descriptors)
 
         val all = registry.allTools()
-        assertEquals(4, all.size)
+        assertEquals(5, all.size)
         assertEquals(
-            setOf(CHAOXING_TOOL_ID, CHAOXING_STUDY_TOOL_ID, GPA_TOOL_ID, QR_CODE_STUDIO_TOOL_ID),
+            setOf(
+                CHAOXING_TOOL_ID,
+                CHAOXING_STUDY_TOOL_ID,
+                POCKETUNI_TOOL_ID,
+                GPA_TOOL_ID,
+                QR_CODE_STUDIO_TOOL_ID,
+            ),
             all.map { it.id }.toSet(),
         )
 
@@ -60,6 +70,12 @@ class AppAssemblyValidationTest {
         assertEquals(LicenseTier.PRO, chaoxingStudy?.requiredTier)
         assertEquals(CHAOXING_STUDY_TOOL_ID, chaoxingStudy?.scopeId)
         assertEquals(ChaoxingStudyNavKey.StudyHub, chaoxingStudy?.entryKey)
+
+        val pocketUni = registry.findById(POCKETUNI_TOOL_ID)
+        assertNotNull(pocketUni)
+        assertEquals(LicenseTier.STANDARD, pocketUni?.requiredTier)
+        assertEquals(POCKETUNI_TOOL_ID, pocketUni?.scopeId)
+        assertEquals(PocketUniNavKey.Home, pocketUni?.entryKey)
     }
 
     @Test
@@ -67,10 +83,11 @@ class AppAssemblyValidationTest {
         val installers = listOf(
             ChaoxingModule.provideChaoxingEntryInstaller(),
             ChaoxingStudyModule.provideChaoxingStudyEntryInstaller(),
+            PocketUniModule.providePocketUniEntryInstaller(),
             GpaModule.provideGpaEntryInstaller(),
             QrCodeStudioModule.provideQrCodeStudioEntryInstaller(),
         )
-        assertEquals(4, installers.size)
+        assertEquals(5, installers.size)
     }
 
     @Test
@@ -98,6 +115,10 @@ class AppAssemblyValidationTest {
         assertEquals(
             DeepLinkTarget.Tool(CHAOXING_STUDY_TOOL_ID),
             DeepLinkParser.parse("universitytoolbox://tool/$CHAOXING_STUDY_TOOL_ID"),
+        )
+        assertEquals(
+            DeepLinkTarget.Tool(POCKETUNI_TOOL_ID),
+            DeepLinkParser.parse("universitytoolbox://tool/$POCKETUNI_TOOL_ID"),
         )
         assertEquals(
             DeepLinkTarget.Tool(CHAOXING_TOOL_ID, ChaoxingNavKey.Accounts()),

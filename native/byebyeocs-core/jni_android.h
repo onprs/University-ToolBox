@@ -46,6 +46,12 @@ void byebyeocs_jni_host_event(
     int event_len
 );
 
+void byebyeocs_jni_pocketuni_event(
+    int64_t handle,
+    const unsigned char* event_bytes,
+    int event_len
+);
+
 #ifdef __cplusplus
 }
 #endif

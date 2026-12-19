@@ -6,6 +6,8 @@ import dagger.hilt.InstallIn
 import dagger.hilt.components.SingletonComponent
 import io.github.onprs.universitytoolbox.core.byebyeocsnative.ByebyeocsNativeBridge
 import io.github.onprs.universitytoolbox.core.byebyeocsnative.JniByebyeocsNativeBridge
+import io.github.onprs.universitytoolbox.core.byebyeocsnative.JniPocketUniNativeBridge
+import io.github.onprs.universitytoolbox.core.byebyeocsnative.PocketUniNativeBridge
 import javax.inject.Singleton
 
 /**
@@ -17,4 +19,8 @@ abstract class ByebyeocsNativeModule {
     @Binds
     @Singleton
     abstract fun bindNativeBridge(impl: JniByebyeocsNativeBridge): ByebyeocsNativeBridge
+
+    @Binds
+    @Singleton
+    abstract fun bindPocketUniNativeBridge(impl: JniPocketUniNativeBridge): PocketUniNativeBridge
 }

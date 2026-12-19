@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Calculate
 import androidx.compose.material.icons.outlined.DocumentScanner
 import androidx.compose.material.icons.outlined.EventAvailable
+import androidx.compose.material.icons.outlined.LocalActivity
 import androidx.compose.material.icons.outlined.QrCode2
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.onprs.universitytoolbox.core.license.api.LicenseTier
@@ -18,6 +19,7 @@ import io.github.onprs.universitytoolbox.core.tool.api.ToolIconKey
 fun ToolIconKey.toImageVector(): ImageVector = when (this) {
     ToolIconKey.ATTENDANCE -> Icons.Outlined.EventAvailable
     ToolIconKey.COURSE_STUDY -> Icons.Outlined.AutoStories
+    ToolIconKey.CAMPUS_ACTIVITY -> Icons.Outlined.LocalActivity
     ToolIconKey.CALCULATOR -> Icons.Outlined.Calculate
     ToolIconKey.QR_CODE -> Icons.Outlined.QrCode2
     ToolIconKey.SCANNER -> Icons.Outlined.DocumentScanner

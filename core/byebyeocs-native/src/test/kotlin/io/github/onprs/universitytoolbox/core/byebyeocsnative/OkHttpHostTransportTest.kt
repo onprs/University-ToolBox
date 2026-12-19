@@ -85,6 +85,9 @@ class OkHttpHostTransportTest {
     fun `channels reject plaintext http, link-local, 0_0_0_0 and ipv6 unspecified`() {
         val blockedUrls = listOf(
             OkHttpHostTransport.CHANNEL_CHAOXING to "http://mooc1.chaoxing.com/test",
+            OkHttpHostTransport.CHANNEL_POCKETUNI to "http://apis.pocketuni.net/uc/school/list",
+            OkHttpHostTransport.CHANNEL_POCKETUNI to "https://127.0.0.1/uc/school/list",
+            OkHttpHostTransport.CHANNEL_POCKETUNI to "https://192.168.1.10/uc/school/list",
             OkHttpHostTransport.CHANNEL_TIKU to "https://169.254.169.254/latest/meta-data",
             OkHttpHostTransport.CHANNEL_CHAOXING to "https://0.0.0.0/internal",
             OkHttpHostTransport.CHANNEL_TIKU to "https://0.0.0.0:11434/api/chat",

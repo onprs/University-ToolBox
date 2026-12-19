@@ -5,6 +5,7 @@ go 1.26.0
 require (
 	github.com/onprs/ByebyeOCS-Chaoxing v0.2.0
 	github.com/onprs/ByebyeOCS-Tiku v0.2.0
+	github.com/onprs/PocketUni v0.2.0
 )
 
 require (

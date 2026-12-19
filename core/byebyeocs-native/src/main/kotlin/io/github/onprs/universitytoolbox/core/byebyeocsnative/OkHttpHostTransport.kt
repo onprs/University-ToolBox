@@ -189,7 +189,7 @@ class OkHttpHostTransport internal constructor(
         tikuPolicy: TikuEndpointPolicy,
     ): OkHttpClient {
         val builder = when (channel) {
-            CHANNEL_CHAOXING -> chaoxingBaseClient.newBuilder()
+            CHANNEL_CHAOXING, CHANNEL_POCKETUNI -> chaoxingBaseClient.newBuilder()
             CHANNEL_TIKU -> baseClient.newBuilder().dns(
                 TikuGuardedDns(
                     dnsDelegate = dnsDelegate,
@@ -255,19 +255,28 @@ class OkHttpHostTransport internal constructor(
         val host = url.host.lowercase()
         val rejectionReason: String? = when {
             isAlwaysBlockedLiteral(host) -> "已拦截受保护的本地/未指定或链路本地地址"
-            channel == CHANNEL_CHAOXING && !url.isHttps -> "学习通通道仅允许 HTTPS 请求"
-            channel == CHANNEL_CHAOXING && (isLoopbackLiteral(host) || isPrivateLiteral(host)) ->
-                "学习通通道拒绝回环或私网地址"
-            channel == CHANNEL_CHAOXING -> null
-            channel == CHANNEL_TIKU && !tikuPolicy.isTargetAllowed(url) ->
-                "当前题库端点地址不符合安全策略（非 HTTPS 仅允许已授权的本机回环服务，局域网私网需使用 HTTPS）"
-            channel == CHANNEL_TIKU -> null
+            channel == CHANNEL_CHAOXING -> validateStrictPublicHttpsChannel("学习通通道", url, host)
+            channel == CHANNEL_POCKETUNI -> validateStrictPublicHttpsChannel("第二课堂通道", url, host)
+            channel == CHANNEL_TIKU -> validateTikuChannel(url, tikuPolicy)
             else -> "未知的宿主传输通道: $channel"
         }
         if (rejectionReason != null) {
             throw IOException(rejectionReason)
         }
     }
+
+    private fun validateStrictPublicHttpsChannel(channelLabel: String, url: HttpUrl, host: String): String? = when {
+        !url.isHttps -> "${channelLabel}仅允许 HTTPS 请求"
+        isLoopbackLiteral(host) || isPrivateLiteral(host) -> "${channelLabel}拒绝回环或私网地址"
+        else -> null
+    }
+
+    private fun validateTikuChannel(url: HttpUrl, tikuPolicy: TikuEndpointPolicy): String? =
+        if (!tikuPolicy.isTargetAllowed(url)) {
+            "当前题库端点地址不符合安全策略（非 HTTPS 仅允许已授权的本机回环服务，局域网私网需使用 HTTPS）"
+        } else {
+            null
+        }
 
     private fun buildOkHttpRequest(wireReq: HostWireRequest, url: HttpUrl): Request {
         val method = wireReq.method.trim().uppercase().ifEmpty { "GET" }
@@ -300,7 +309,7 @@ class OkHttpHostTransport internal constructor(
 
     private fun resolveReadLimit(channel: String, requestedLimit: Long): Long {
         val hardCap = when (channel) {
-            CHANNEL_CHAOXING -> MAX_CHAOXING_RESPONSE_BYTES
+            CHANNEL_CHAOXING, CHANNEL_POCKETUNI -> MAX_CHAOXING_RESPONSE_BYTES
             CHANNEL_TIKU -> MAX_TIKU_RESPONSE_BYTES
             else -> MAX_TIKU_RESPONSE_BYTES
         }
@@ -324,6 +333,7 @@ class OkHttpHostTransport internal constructor(
     companion object {
         const val CHANNEL_CHAOXING = "chaoxing"
         const val CHANNEL_TIKU = "tiku"
+        const val CHANNEL_POCKETUNI = "pocketuni"
 
         private const val DEFAULT_TIMEOUT_MS = 90_000L
         private const val MAX_CHAOXING_RESPONSE_BYTES = 12L * 1024L * 1024L

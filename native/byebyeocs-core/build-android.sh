@@ -10,6 +10,7 @@
 #   - ANDROID_API_LEVEL     默认 26（与项目 minSdk 对齐）
 #   - LOCAL_CHAOXING_DIR    本地联调覆写 ByebyeOCS-Chaoxing 路径（临时 GOWORK，不改动 go.mod）
 #   - LOCAL_TIKU_DIR        本地联调覆写 ByebyeOCS-Tiku 路径（临时 GOWORK，不改动 go.mod）
+#   - LOCAL_POCKETUNI_DIR   本地联调覆写 PocketUni 路径（临时 GOWORK，不改动 go.mod）
 
 set -euo pipefail
 
@@ -73,7 +74,7 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if [[ -n "${LOCAL_CHAOXING_DIR:-}" || -n "${LOCAL_TIKU_DIR:-}" ]]; then
+if [[ -n "${LOCAL_CHAOXING_DIR:-}" || -n "${LOCAL_TIKU_DIR:-}" || -n "${LOCAL_POCKETUNI_DIR:-}" ]]; then
   TEMP_GOWORK="$(mktemp "${TMPDIR:-/tmp}/byebyeocs.XXXXXX.work")"
   {
     echo "go 1.26.0"
@@ -81,6 +82,7 @@ if [[ -n "${LOCAL_CHAOXING_DIR:-}" || -n "${LOCAL_TIKU_DIR:-}" ]]; then
     echo "  \"$SCRIPT_DIR\""
     [[ -n "${LOCAL_CHAOXING_DIR:-}" ]] && echo "  \"$LOCAL_CHAOXING_DIR\""
     [[ -n "${LOCAL_TIKU_DIR:-}" ]] && echo "  \"$LOCAL_TIKU_DIR\""
+    [[ -n "${LOCAL_POCKETUNI_DIR:-}" ]] && echo "  \"$LOCAL_POCKETUNI_DIR\""
     echo ")"
   } > "$TEMP_GOWORK"
   export GOWORK="$TEMP_GOWORK"
@@ -121,13 +123,19 @@ build_abi() {
       .
   rm -f "$out_dir/libbyebyeocs_core.h"
 
-  # 校验 JNI_OnLoad 与核心 JNI 导出符号存在
-  if ! "$NM_BIN" -D "$out_so" | grep -q ' JNI_OnLoad$'; then
+  # 校验 JNI_OnLoad 与核心 JNI 导出符号存在（先缓存符号表，避免 pipefail 下 grep -q 触发 SIGPIPE）
+  local dyn_symbols
+  dyn_symbols="$("$NM_BIN" -D "$out_so")"
+  if ! grep -q ' JNI_OnLoad$' <<< "$dyn_symbols"; then
     echo "错误：$out_so 缺失 JNI_OnLoad 导出符号！" >&2
     exit 1
   fi
-  if ! "$NM_BIN" -D "$out_so" | grep -q ' Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativeCxInvoke$'; then
-    echo "错误：$out_so 缺失 JNI 桥接导出符号！" >&2
+  if ! grep -q ' Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativeCxInvoke$' <<< "$dyn_symbols"; then
+    echo "错误：$out_so 缺失学习通 JNI 桥接导出符号！" >&2
+    exit 1
+  fi
+  if ! grep -q ' Java_io_github_onprs_universitytoolbox_core_byebyeocsnative_ByebyeocsJniBridge_nativePuInvoke$' <<< "$dyn_symbols"; then
+    echo "错误：$out_so 缺失第二课堂 JNI 桥接导出符号！" >&2
     exit 1
   fi
 
@@ -170,6 +178,7 @@ build_abi "x86_64" "amd64" "x86_64-linux-android${ANDROID_API}-clang"
 
 CX_VER="$(go list -m -f '{{.Version}}' github.com/onprs/ByebyeOCS-Chaoxing)"
 TIKU_VER="$(go list -m -f '{{.Version}}' github.com/onprs/ByebyeOCS-Tiku)"
+PU_VER="$(go list -m -f '{{.Version}}' github.com/onprs/PocketUni)"
 GO_VER="$(go env GOVERSION)"
 SHA_ARM64="$(sha256sum "$OUT_JNILIBS/arm64-v8a/libbyebyeocs_core.so" | awk '{print $1}')"
 SHA_ARMV7="$(sha256sum "$OUT_JNILIBS/armeabi-v7a/libbyebyeocs_core.so" | awk '{print $1}')"
@@ -183,7 +192,8 @@ cat > "$MANIFEST_OUT" <<EOF
   "tags": ["secretfont_external"],
   "upstreams": {
     "chaoxing": "${CX_VER}",
-    "tiku": "${TIKU_VER}"
+    "tiku": "${TIKU_VER}",
+    "pocketuni": "${PU_VER}"
   },
   "libraries": {
     "arm64-v8a": {

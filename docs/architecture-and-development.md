@@ -27,7 +27,7 @@ University-ToolBox/
 │   ├── database/            # 宿主元数据 Room 数据库（收藏、最近使用、脱敏审计记录）
 │   ├── scanner/             # CameraX + ML Kit 条码扫描封装
 │   ├── update/              # UpdateManifest、RemoteGovernanceRepository 与 PackageInstaller 自更新引擎
-│   └── byebyeocs-native/    # 聚合 ByebyeOCS-Chaoxing 与 ByebyeOCS-Tiku 的单 JNI 桥接与统一 OkHttp 传输
+│   └── byebyeocs-native/    # 聚合 ByebyeOCS-Chaoxing、ByebyeOCS-Tiku 与 PocketUni 的单 JNI 桥接与统一 OkHttp 传输
 ├── native/
 │   └── byebyeocs-core/      # Go + JNI 单动态库（libbyebyeocs_core.so）源码与三 ABI 复现构建脚本
 └── feature/
@@ -36,6 +36,7 @@ University-ToolBox/
     ├── settings/            # 外观与语言切换、权限核验看板、缓存清理、诊断日志导出与更新页
     ├── chaoxing/{api,impl}/ # 学习通课程与签到助手（自治 ChaoxingDatabase、隔离会话容器、只读账号会话共享契约）
     ├── chaoxing-study/{api,impl}/ # 学习通课程学习与多协议 AI 题库（PRO 级，独立 Room 数据库、前台服务与 6 页工作流）
+    ├── pocketuni/{api,impl}/      # 第二课堂助手（STANDARD 级，独立 Room 数据库、活动/学分/自动抢活动与前台服务）
     ├── gpa/{api,impl}/      # GPA 多标准计算与目标规划工具（FREE 级）
     └── qrcode-studio/{api,impl}/ # 条码与二维码结构检视工作台（STANDARD 级）
 ```

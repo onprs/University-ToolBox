@@ -99,6 +99,8 @@ dependencies {
     implementation(projects.feature.chaoxing.impl)
     implementation(projects.feature.chaoxingStudy.api)
     implementation(projects.feature.chaoxingStudy.impl)
+    implementation(projects.feature.pocketuni.api)
+    implementation(projects.feature.pocketuni.impl)
     implementation(projects.feature.gpa.api)
     implementation(projects.feature.gpa.impl)
     implementation(projects.feature.qrcodeStudio.api)

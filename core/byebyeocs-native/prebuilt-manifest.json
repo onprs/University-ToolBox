@@ -5,20 +5,21 @@
   "tags": ["secretfont_external"],
   "upstreams": {
     "chaoxing": "v0.2.0",
-    "tiku": "v0.2.0"
+    "tiku": "v0.2.0",
+    "pocketuni": "v0.2.0"
   },
   "libraries": {
     "arm64-v8a": {
       "file": "src/main/jniLibs/arm64-v8a/libbyebyeocs_core.so",
-      "sha256": "c2504724ca61058f98f9bd1497ae64b1321b9f2d699f21afb927998dc2f2ec45"
+      "sha256": "85ea55cca95b936d37ff809dee0d29ddab02612c92d0f480e141b0b28e8ac33f"
     },
     "armeabi-v7a": {
       "file": "src/main/jniLibs/armeabi-v7a/libbyebyeocs_core.so",
-      "sha256": "f9cff7f71215ef8c4bd3281a2bbdea36796a20467ac46f56ad55e4d97ae1b13c"
+      "sha256": "24a18817cc92bc0ad4c362a7819f42d4746f80b2bc2d6b96a049eebfba56105a"
     },
     "x86_64": {
       "file": "src/main/jniLibs/x86_64/libbyebyeocs_core.so",
-      "sha256": "2a1f2b77f8449010a758cfb0c49641d41372324c93ccc442a9ca69e1bf71a6b1"
+      "sha256": "13963b8893d2d6e5a880ac07a53f58647cf29ad09e8abe8e37934eb2b635a72f"
     }
   }
 }

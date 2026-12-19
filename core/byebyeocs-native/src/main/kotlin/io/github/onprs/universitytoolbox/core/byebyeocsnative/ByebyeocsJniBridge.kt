@@ -40,6 +40,7 @@ object ByebyeocsJniBridge {
     private val transportRef = AtomicReference<NativeHostTransport?>(null)
     private val cacheRef = AtomicReference<NativeHostCache?>(null)
     private val eventSinkRef = AtomicReference<NativeHostEventSink?>(null)
+    private val pocketUniEventSinkRef = AtomicReference<NativeHostEventSink?>(null)
 
     @Volatile
     private var loaded: Boolean = false
@@ -82,6 +83,10 @@ object ByebyeocsJniBridge {
         eventSinkRef.set(sink)
     }
 
+    fun setPocketUniEventSink(sink: NativeHostEventSink?) {
+        pocketUniEventSinkRef.set(sink)
+    }
+
     /** 供 C/JNI 层回调的单跳 HTTP 执行入口。 */
     @Keep
     @JvmStatic
@@ -115,6 +120,13 @@ object ByebyeocsJniBridge {
     @JvmStatic
     fun onHostEvent(handle: Long, eventJson: ByteArray) {
         eventSinkRef.get()?.onEvent(handle, eventJson)
+    }
+
+    /** 供 C/JNI 层回调的第二课堂抢活动后台任务事件推送入口。 */
+    @Keep
+    @JvmStatic
+    fun onPocketUniEvent(handle: Long, eventJson: ByteArray) {
+        pocketUniEventSinkRef.get()?.onEvent(handle, eventJson)
     }
 
     @Keep
@@ -172,4 +184,32 @@ object ByebyeocsJniBridge {
     @Keep
     @JvmStatic
     external fun nativeTikuCloseRuntime(handle: Long)
+
+    @Keep
+    @JvmStatic
+    external fun nativePuCreateEngine(configJson: ByteArray): ByteArray
+
+    @Keep
+    @JvmStatic
+    external fun nativePuInvoke(handle: Long, callId: ByteArray, method: ByteArray, payloadJson: ByteArray): ByteArray
+
+    @Keep
+    @JvmStatic
+    external fun nativePuCancel(handle: Long, callId: ByteArray): Boolean
+
+    @Keep
+    @JvmStatic
+    external fun nativePuStartJob(handle: Long, method: ByteArray, paramsJson: ByteArray): ByteArray
+
+    @Keep
+    @JvmStatic
+    external fun nativePuPollEvents(handle: Long, jobId: ByteArray, afterSeq: Long, waitMs: Long): ByteArray
+
+    @Keep
+    @JvmStatic
+    external fun nativePuStopJob(handle: Long, jobId: ByteArray): ByteArray
+
+    @Keep
+    @JvmStatic
+    external fun nativePuCloseEngine(handle: Long): ByteArray
 }
