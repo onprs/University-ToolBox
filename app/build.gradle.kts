@@ -19,8 +19,8 @@ android {
     defaultConfig {
         applicationId = "io.github.onprs.universitytoolbox"
         // 遵循 MAJOR * 1000000 + MINOR * 10000 + PATCH * 100
-        versionCode = 1_010_700
-        versionName = "1.1.7"
+        versionCode = 1_020_000
+        versionName = "1.2.0"
 
         ndk {
             abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
