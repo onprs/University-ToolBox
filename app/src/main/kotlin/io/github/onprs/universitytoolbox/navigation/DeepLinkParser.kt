@@ -24,6 +24,7 @@ object DeepLinkParser {
     private const val SCHEME_TOOLBOX = "universitytoolbox"
     private const val HOST_TOOL = "tool"
     private const val HOST_CHAOXING_BIND = "chaoxing-bind"
+    private const val HOST_CHAOXING_ACCOUNTS = "chaoxing-accounts"
     private val toolIdQueryKeys = listOf("id", "toolId", "tool")
 
     fun parse(rawUri: String?): DeepLinkTarget? {
@@ -40,13 +41,18 @@ object DeepLinkParser {
             ?.takeIf { it.scheme.equals(SCHEME_TOOLBOX, ignoreCase = true) }
             ?: return null
 
-        return if (parsedUri.host.equals(HOST_CHAOXING_BIND, ignoreCase = true)) {
-            DeepLinkTarget.Tool(
+        return when {
+            parsedUri.host.equals(HOST_CHAOXING_BIND, ignoreCase = true) -> DeepLinkTarget.Tool(
                 toolId = CHAOXING_TOOL_ID,
                 customEntryKey = ChaoxingNavKey.Accounts(initialSharePayload = trimmed),
             )
-        } else {
-            parseToolTarget(parsedUri)
+
+            parsedUri.host.equals(HOST_CHAOXING_ACCOUNTS, ignoreCase = true) -> DeepLinkTarget.Tool(
+                toolId = CHAOXING_TOOL_ID,
+                customEntryKey = ChaoxingNavKey.Accounts(),
+            )
+
+            else -> parseToolTarget(parsedUri)
         }
     }
 

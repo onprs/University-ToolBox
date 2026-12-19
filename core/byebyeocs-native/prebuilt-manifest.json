@@ -1,0 +1,24 @@
+{
+  "abiVersion": 1,
+  "goVersion": "go1.27.3",
+  "androidApi": 26,
+  "tags": ["secretfont_external"],
+  "upstreams": {
+    "chaoxing": "v0.1.2-0.20261219022754-a72835bb7ee2",
+    "tiku": "v0.1.1-0.20261219033348-86e493e44153"
+  },
+  "libraries": {
+    "arm64-v8a": {
+      "file": "src/main/jniLibs/arm64-v8a/libbyebyeocs_core.so",
+      "sha256": "a16d5cd7ef65c59810d848b67fe759e627f23e9995b3161ecccfdaf2e3d8f1b2"
+    },
+    "armeabi-v7a": {
+      "file": "src/main/jniLibs/armeabi-v7a/libbyebyeocs_core.so",
+      "sha256": "851daa8e88178b264b424fcebad4659de340f8bebbd5ce8ee39b52a5fceac7ab"
+    },
+    "x86_64": {
+      "file": "src/main/jniLibs/x86_64/libbyebyeocs_core.so",
+      "sha256": "628254a35e65960de3ce6e4128be73b7eac6bf9d856173c1a17360dbe2965b3d"
+    }
+  }
+}

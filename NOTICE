@@ -1,0 +1,16 @@
+Third-Party Notices for University-ToolBox
+
+This project includes or downloads data derived from the following third-party works:
+
+1. ByebyeOCS-Chaoxing & ByebyeOCS-Tiku
+   Source: https://github.com/onprs/ByebyeOCS-Chaoxing
+   Source: https://github.com/onprs/ByebyeOCS-Tiku
+
+2. Source Han Sans 1.000 (glyph reference data for encrypted quiz font recognition)
+   License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+3. Unicode 17.0.0 Character Data
+   License: Unicode License v3 (https://www.unicode.org/license.txt)
+
+4. models.dev Model Capability Metadata Snapshot
+   License: MIT License (https://opensource.org/licenses/MIT)

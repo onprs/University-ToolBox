@@ -5,6 +5,9 @@ import io.github.onprs.universitytoolbox.core.tool.api.DefaultToolRegistry
 import io.github.onprs.universitytoolbox.feature.chaoxing.api.CHAOXING_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.chaoxing.api.ChaoxingNavKey
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.di.ChaoxingModule
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.CHAOXING_STUDY_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.ChaoxingStudyNavKey
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.di.ChaoxingStudyModule
 import io.github.onprs.universitytoolbox.feature.gpa.api.GPA_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.gpa.api.GpaNavKey
 import io.github.onprs.universitytoolbox.feature.gpa.impl.di.GpaModule
@@ -24,15 +27,16 @@ class AppAssemblyValidationTest {
     fun `all feature tool descriptors assemble cleanly with unique ids and expected tiers`() {
         val descriptors = setOf(
             ChaoxingModule.provideChaoxingToolDescriptor(),
+            ChaoxingStudyModule.provideChaoxingStudyToolDescriptor(),
             GpaModule.provideGpaToolDescriptor(),
             QrCodeStudioModule.provideQrCodeStudioToolDescriptor(),
         )
         val registry = DefaultToolRegistry(descriptors)
 
         val all = registry.allTools()
-        assertEquals(3, all.size)
+        assertEquals(4, all.size)
         assertEquals(
-            setOf(CHAOXING_TOOL_ID, GPA_TOOL_ID, QR_CODE_STUDIO_TOOL_ID),
+            setOf(CHAOXING_TOOL_ID, CHAOXING_STUDY_TOOL_ID, GPA_TOOL_ID, QR_CODE_STUDIO_TOOL_ID),
             all.map { it.id }.toSet(),
         )
 
@@ -50,16 +54,23 @@ class AppAssemblyValidationTest {
         assertNotNull(chaoxing)
         assertEquals(LicenseTier.STANDARD, chaoxing?.requiredTier)
         assertEquals(ChaoxingNavKey.Dashboard, chaoxing?.entryKey)
+
+        val chaoxingStudy = registry.findById(CHAOXING_STUDY_TOOL_ID)
+        assertNotNull(chaoxingStudy)
+        assertEquals(LicenseTier.PRO, chaoxingStudy?.requiredTier)
+        assertEquals(CHAOXING_STUDY_TOOL_ID, chaoxingStudy?.scopeId)
+        assertEquals(ChaoxingStudyNavKey.StudyHub, chaoxingStudy?.entryKey)
     }
 
     @Test
     fun `feature entry provider installers are all present for host wiring`() {
         val installers = listOf(
             ChaoxingModule.provideChaoxingEntryInstaller(),
+            ChaoxingStudyModule.provideChaoxingStudyEntryInstaller(),
             GpaModule.provideGpaEntryInstaller(),
             QrCodeStudioModule.provideQrCodeStudioEntryInstaller(),
         )
-        assertEquals(3, installers.size)
+        assertEquals(4, installers.size)
     }
 
     @Test
@@ -83,6 +94,14 @@ class AppAssemblyValidationTest {
         assertEquals(
             DeepLinkTarget.Tool(CHAOXING_TOOL_ID),
             DeepLinkParser.parse("universitytoolbox://tool?id=$CHAOXING_TOOL_ID"),
+        )
+        assertEquals(
+            DeepLinkTarget.Tool(CHAOXING_STUDY_TOOL_ID),
+            DeepLinkParser.parse("universitytoolbox://tool/$CHAOXING_STUDY_TOOL_ID"),
+        )
+        assertEquals(
+            DeepLinkTarget.Tool(CHAOXING_TOOL_ID, ChaoxingNavKey.Accounts()),
+            DeepLinkParser.parse("universitytoolbox://chaoxing-accounts"),
         )
         assertNull(DeepLinkParser.parse("universitytoolbox://tool/"))
         assertNull(DeepLinkParser.parse("https://unknown.example.org/other"))

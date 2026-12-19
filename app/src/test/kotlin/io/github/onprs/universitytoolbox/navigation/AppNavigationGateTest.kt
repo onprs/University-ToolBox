@@ -14,6 +14,8 @@ import io.github.onprs.universitytoolbox.core.tool.api.ToolCategory
 import io.github.onprs.universitytoolbox.core.tool.api.ToolDescriptor
 import io.github.onprs.universitytoolbox.feature.chaoxing.api.CHAOXING_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.chaoxing.api.ChaoxingNavKey
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.CHAOXING_STUDY_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.ChaoxingStudyNavKey
 import io.github.onprs.universitytoolbox.feature.gpa.api.GPA_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.gpa.api.GpaNavKey
 import io.github.onprs.universitytoolbox.feature.home.navigation.HomeNavKey
@@ -271,6 +273,31 @@ class AppNavigationGateTest {
         )
     }
 
+    @Test
+    fun `chaoxing study requires pro tier and evicts active study route on remote disable`() {
+        val standardState = LicenseState.Unlocked(entitlement(LicenseTier.STANDARD))
+        val fakeEngine = FakeLicenseEngine(standardState)
+        val gate = createGate(fakeEngine)
+        gate.syncState(standardState, emptyMap())
+
+        val denied = gate.openToolByEntryKey(ChaoxingStudyNavKey.StudyHub)
+        assertEquals(
+            listOf<NavKey>(HomeNavKey, UnlockNavKey(manageMode = true)),
+            (denied.phase as GateUiPhase.Unlocked).backStack,
+        )
+
+        val proState = LicenseState.Unlocked(entitlement(LicenseTier.PRO))
+        fakeEngine.emitState(proState)
+        val upgraded = gate.syncState(proState, emptyMap())
+        assertEquals(
+            listOf<NavKey>(HomeNavKey, ChaoxingStudyNavKey.StudyHub),
+            (upgraded.phase as GateUiPhase.Unlocked).backStack,
+        )
+
+        val evicted = gate.syncState(proState, mapOf(CHAOXING_STUDY_TOOL_ID to "Paused"))
+        assertEquals(listOf<NavKey>(HomeNavKey), (evicted.phase as GateUiPhase.Unlocked).backStack)
+    }
+
     private fun createGate(
         engine: FakeLicenseEngine,
         gateClock: TimeProvider = TimeProvider { FIXED_EPOCH_SEC * 1_000L },
@@ -304,6 +331,15 @@ class AppNavigationGateTest {
                     category = ToolCategory.ACADEMIC,
                     requiredTier = LicenseTier.STANDARD,
                     entryKey = ChaoxingNavKey.Dashboard,
+                ),
+                ToolDescriptor(
+                    id = CHAOXING_STUDY_TOOL_ID,
+                    titleRes = 7,
+                    descriptionRes = 8,
+                    category = ToolCategory.ACADEMIC,
+                    requiredTier = LicenseTier.PRO,
+                    scopeId = CHAOXING_STUDY_TOOL_ID,
+                    entryKey = ChaoxingStudyNavKey.StudyHub,
                 ),
             ),
         )

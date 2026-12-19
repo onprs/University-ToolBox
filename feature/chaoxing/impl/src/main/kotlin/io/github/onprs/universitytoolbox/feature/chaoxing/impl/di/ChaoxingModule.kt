@@ -16,6 +16,7 @@ import io.github.onprs.universitytoolbox.core.tool.api.ToolCategory
 import io.github.onprs.universitytoolbox.core.tool.api.ToolDescriptor
 import io.github.onprs.universitytoolbox.core.tool.api.ToolIconKey
 import io.github.onprs.universitytoolbox.feature.chaoxing.api.CHAOXING_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.chaoxing.api.ChaoxingAccountSessionProvider
 import io.github.onprs.universitytoolbox.feature.chaoxing.api.ChaoxingNavKey
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.R
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.local.ChaoxingAccountDao
@@ -37,6 +38,7 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.session.Acco
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.session.EncryptedAccountCookieStorage
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator.ChaoxingAccountManager
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator.ChaoxingAccountSessionBridge
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.coordinator.DefaultChaoxingAccountSessionProvider
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.AndroidChaoxingLocationService
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.ChaoxingLocationService
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.CodeAndGestureSignActionHandler
@@ -80,6 +82,12 @@ abstract class ChaoxingModule {
     @Binds
     @Singleton
     abstract fun bindAccountSessionBridge(impl: ChaoxingAccountManager): ChaoxingAccountSessionBridge
+
+    @Binds
+    @Singleton
+    abstract fun bindSharedAccountSessionProvider(
+        impl: DefaultChaoxingAccountSessionProvider,
+    ): ChaoxingAccountSessionProvider
 
     @Binds
     @IntoSet

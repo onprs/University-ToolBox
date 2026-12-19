@@ -26,12 +26,16 @@ University-ToolBox/
 │   ├── security/            # Google Tink AES256-GCM AEAD 引擎与 EncryptedDataStoreFactory
 │   ├── database/            # 宿主元数据 Room 数据库（收藏、最近使用、脱敏审计记录）
 │   ├── scanner/             # CameraX + ML Kit 条码扫描封装
-│   └── update/              # UpdateManifest、RemoteGovernanceRepository 与 PackageInstaller 自更新引擎
+│   ├── update/              # UpdateManifest、RemoteGovernanceRepository 与 PackageInstaller 自更新引擎
+│   └── byebyeocs-native/    # 聚合 ByebyeOCS-Chaoxing 与 ByebyeOCS-Tiku 的单 JNI 桥接与统一 OkHttp 传输
+├── native/
+│   └── byebyeocs-core/      # Go + JNI 单动态库（libbyebyeocs_core.so）源码与三 ABI 复现构建脚本
 └── feature/
     ├── unlock/              # 授权激活与详情管理页面、Deep Link 口令解析
     ├── home/                # 自适应双栏工具箱首页、拼音首字母检索、动态 App Shortcuts 发布器
     ├── settings/            # 外观与语言切换、权限核验看板、缓存清理、诊断日志导出与更新页
-    ├── chaoxing/{api,impl}/ # 学习通课程与签到助手（自治 ChaoxingDatabase、隔离会话容器）
+    ├── chaoxing/{api,impl}/ # 学习通课程与签到助手（自治 ChaoxingDatabase、隔离会话容器、只读账号会话共享契约）
+    ├── chaoxing-study/{api,impl}/ # 学习通课程学习与多协议 AI 题库（PRO 级，独立 Room 数据库、前台服务与 6 页工作流）
     ├── gpa/{api,impl}/      # GPA 多标准计算与目标规划工具（FREE 级）
     └── qrcode-studio/{api,impl}/ # 条码与二维码结构检视工作台（STANDARD 级）
 ```
@@ -65,7 +69,8 @@ University-ToolBox/
 ### 1.3 安全存储、混淆与基准优化
 
 - **云备份隔离**：`app/src/main/res/xml/backup_rules.xml` 与 `data_extraction_rules.xml` 显式排除 Tink 主密钥集偏好文件 `university_toolbox_tink_keyset_prefs.xml`、加密存储目录及业务凭据库，防止硬件绑定密钥跨设备备份失效或泄露。
-- **R8 规则**：`app/proguard-rules.pro` 保留 JNI `native` 方法、闭源引擎桥接类、Kotlinx Serialization 序列化器、Room 实体、Tink Protobuf 与 ML Kit 相关类。
+- **R8 规则**：`app/proguard-rules.pro` 保留 JNI `native` 方法、闭源引擎与 `ByebyeocsJniBridge` 桥接类、Kotlinx Serialization 序列化器、Room 实体、Tink Protobuf 与 ML Kit 相关类。
+- **原生动态库复现构建**：`core/byebyeocs-native/src/main/jniLibs/` 随仓内置三 ABI 预编译 `libbyebyeocs_core.so`，普通社区 Debug 构建仅需 JDK 21 与 Android SDK 36；升级上游 Go 协议依赖时，可执行 `./native/byebyeocs-core/build-android.sh`（需 Go 1.26+ 与 Android NDK 27+）重新交叉编译并校验 16KB ELF 对齐与 JNI 导出符号。
 - **性能基准与 Baseline Profile**：
   - `:app` 集成 `androidx.profileinstaller` 与 `app/src/main/baseline-prof.txt`，覆盖应用启动、主题初始化、门禁校验与首页/解锁页渲染路径。
   - `:benchmark` 模块使用 `com.android.test` 声明 `StartupBenchmark`（`StartupTimingMetric`）与 `BaselineProfileGenerator`（`BaselineProfileRule`）。

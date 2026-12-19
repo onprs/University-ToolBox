@@ -5,6 +5,7 @@ package io.github.onprs.universitytoolbox.core.tool.api
  */
 enum class ToolIconKey {
     ATTENDANCE,
+    COURSE_STUDY,
     CALCULATOR,
     QR_CODE,
     SCANNER,

@@ -1,0 +1,750 @@
+package io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain
+
+import io.github.onprs.universitytoolbox.core.common.dispatcher.ApplicationScope
+import io.github.onprs.universitytoolbox.core.common.result.AppResult
+import io.github.onprs.universitytoolbox.core.common.result.DomainError
+import io.github.onprs.universitytoolbox.core.common.security.Redactor
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxAttachment
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxChapter
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxCourse
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxCourseRef
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxCourseSnapshot
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxCourseStructureHint
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxPacingConfig
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.StudyNativeErrorCodec
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyCourseSnapshotEntity
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPlanEntity
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPlanStatus
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyRunLogEntity
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyRuntimeSettings
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyTaskEntity
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyTaskStatus
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+import javax.inject.Inject
+import javax.inject.Singleton
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+
+/**
+ * 供前台服务消费的实时运行概要。
+ */
+data class StudyServiceStatus(
+    val activePlanCount: Int = 0,
+    val activeCourseTitle: String = "",
+    val activeTaskTitle: String = "",
+    val completedTasks: Int = 0,
+    val totalTasks: Int = 0,
+    val pausedBySystemTimeout: Boolean = false,
+)
+
+/**
+ * 前台服务启动/停止控制抽象，隔离 Android Service 以利 JVM 单元测试。
+ */
+interface StudyForegroundServiceController {
+    fun ensureRunning()
+
+    fun stopIfIdle()
+}
+
+/**
+ * 前台服务与调度器之间的最小协作契约，便于服务生命周期隔离测试。
+ */
+interface StudyForegroundCoordinator {
+    val serviceStatus: StateFlow<StudyServiceStatus>
+
+    suspend fun pauseAllPlans(reason: String = "已暂停全部学习计划", isSystemTimeout: Boolean = false)
+}
+
+/**
+ * 学习通刷课核心调度器：负责课程同步、章节增量发现、计划生命周期与多层热更新并发调度。
+ */
+@Singleton
+class StudyPlanCoordinator @Inject constructor(
+    private val mediaRunner: StudyMediaTaskRunner,
+    private val workCoordinator: StudyWorkCoordinator,
+    private val storage: StudyPlanStorage,
+    private val accessGuard: StudyAccessGuard,
+    private val serviceController: StudyForegroundServiceController,
+    @param:ApplicationScope private val appScope: CoroutineScope,
+) : StudyForegroundCoordinator {
+    private val activeJobs = ConcurrentHashMap<String, Job>()
+    private val planGenerations = ConcurrentHashMap<String, AtomicLong>()
+    private val accountGates = ConcurrentHashMap<String, DynamicConcurrencyGate>()
+    private val globalGate = DynamicConcurrencyGate(StudyRuntimeSettings.DEFAULT_GLOBAL_CONCURRENCY)
+    private val tikuGate = DynamicConcurrencyGate(StudyRuntimeSettings.DEFAULT_TIKU_CONCURRENCY)
+    private val pacingInitialized = AtomicBoolean(false)
+    private val statusMutex = Mutex()
+    private val statusEpoch = AtomicLong(0L)
+
+    @Volatile
+    private var currentPerAccountConcurrency: Int = StudyRuntimeSettings.DEFAULT_PER_ACCOUNT_CONCURRENCY
+
+    private val mutableServiceStatus = MutableStateFlow(StudyServiceStatus())
+    override val serviceStatus: StateFlow<StudyServiceStatus> = mutableServiceStatus.asStateFlow()
+
+    init {
+        appScope.launch {
+            accessGuard.observeAllowed().collect { allowed ->
+                if (!allowed && activeJobs.isNotEmpty()) {
+                    pauseAllPlans(reason = "当前授权或服务状态已变更，已暂停运行")
+                }
+            }
+        }
+    }
+
+    fun observePlans(): Flow<List<StudyPlanEntity>> = storage.planDao.observeAll()
+
+    fun observePlan(planId: String): Flow<StudyPlanEntity?> = storage.planDao.observeById(planId)
+
+    fun observeTasks(planId: String): Flow<List<StudyTaskEntity>> = storage.taskDao.observeByPlan(planId)
+
+    fun observeLogs(planId: String): Flow<List<StudyRunLogEntity>> = storage.runLogDao.observeRecentByPlan(planId)
+
+    fun observeCourseSnapshots(accountId: String): Flow<List<StudyCourseSnapshotEntity>> =
+        storage.snapshotDao.observeByAccount(accountId)
+
+    fun observeCourseSnapshot(accountId: String, courseId: String, clazzId: String): Flow<StudyCourseSnapshotEntity?> =
+        storage.snapshotDao.observeCourse(accountId, courseId, clazzId)
+
+    /** 进程启动或进入工作台时，将异常中断残留的 RUNNING/VERIFYING 任务归位为 PAUSED（严禁触碰 SUBMISSION_UNKNOWN）。 */
+    suspend fun recoverInterruptedTasks() {
+        if (activeJobs.isNotEmpty()) return
+        val nowMs = storage.timeProvider.currentTimeMillis()
+        storage.taskDao.transitionStatuses(
+            sourceStatuses = listOf(StudyTaskStatus.RUNNING, StudyTaskStatus.VERIFYING),
+            targetStatus = StudyTaskStatus.PAUSED,
+            nowMs = nowMs,
+        )
+        for (plan in storage.planDao.getByStatus(StudyPlanStatus.RUNNING)) {
+            val done = storage.taskDao.getByPlan(plan.planId).count { it.status == StudyTaskStatus.COMPLETED }
+            storage.planDao.updateProgress(
+                planId = plan.planId,
+                status = StudyPlanStatus.PAUSED,
+                completedTasks = done,
+                lastMessage = "上次运行已中断，可点击继续从断点恢复",
+                updatedAtMs = nowMs,
+            )
+        }
+    }
+
+    /** 同步指定账号的学习通课程列表。 */
+    suspend fun syncCourses(accountId: String): AppResult<List<CxCourse>> {
+        accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
+        val res = mediaRunner.listCourses(accountId)
+        if (res is AppResult.Failure) return res
+        val data = (res as AppResult.Success).data
+        val nowMs = storage.timeProvider.currentTimeMillis()
+        val merged = data.courses.map { course ->
+            val existing = storage.snapshotDao.getCourse(accountId, course.courseId, course.classId)
+            StudyCourseSnapshotEntity(
+                accountId = accountId,
+                courseId = course.courseId,
+                clazzId = course.classId,
+                cpi = course.cpi,
+                title = course.title.ifBlank { existing?.title.orEmpty() },
+                teacher = course.teacher.ifBlank { existing?.teacher.orEmpty() },
+                coverUrl = course.coverUrl.ifBlank { existing?.coverUrl.orEmpty() },
+                platformState = course.platformState.ifBlank { "active" },
+                platformModifiedAt = existing?.platformModifiedAt ?: 0L,
+                chaptersJson = existing?.chaptersJson ?: "[]",
+                totalTaskPoints = existing?.totalTaskPoints ?: 0,
+                passedTaskPoints = existing?.passedTaskPoints ?: 0,
+                syncedAtMs = nowMs,
+            )
+        }
+        storage.snapshotDao.upsertAll(merged)
+        return AppResult.Success(data.courses)
+    }
+
+    /** 发现课程多级章节树与任务点进度（自动利用本地已有结构指纹跳过重复页码枚举）。 */
+    suspend fun discoverCourse(accountId: String, courseRef: CxCourseRef): AppResult<CxCourseSnapshot> {
+        accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
+        val existing = storage.snapshotDao.getCourse(accountId, courseRef.courseId, courseRef.classId)
+        val hint = existing?.let(::buildStructureHint)
+        val res = mediaRunner.discoverCourseSnapshot(accountId, courseRef, hint)
+        if (res is AppResult.Failure) return res
+        val snap = (res as AppResult.Success).data
+        persistCourseSnapshot(accountId, courseRef, existing, snap)
+        return AppResult.Success(snap)
+    }
+
+    /** 根据选中章节与任务类型创建并启动学习计划。 */
+    suspend fun createAndStartPlan(
+        accountId: String,
+        courseRef: CxCourseRef,
+        courseName: String,
+        selectedChapterIds: Set<String>,
+        enabledKinds: Set<String>,
+        workSubmitMode: String,
+    ): AppResult<StudyPlanEntity> {
+        accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
+        val snapshot = storage.snapshotDao.getCourse(accountId, courseRef.courseId, courseRef.classId)
+            ?: return AppResult.Failure(DomainError.NotFound("请先同步课程章节目录"))
+        val planId = "plan_${UUID.randomUUID()}"
+        val nowMs = storage.timeProvider.currentTimeMillis()
+        val tasks = buildTasksFromChapters(
+            planId = planId,
+            accountId = accountId,
+            courseRef = courseRef,
+            chapters = decodeChapters(snapshot.chaptersJson),
+            selectedChapterIds = selectedChapterIds,
+            enabledKinds = enabledKinds,
+            nowMs = nowMs,
+        )
+        if (tasks.isEmpty()) {
+            return AppResult.Failure(DomainError.Validation("所选范围内没有待完成的受支持任务点"))
+        }
+        val plan = StudyPlanEntity(
+            planId = planId,
+            accountId = accountId,
+            courseId = courseRef.courseId,
+            clazzId = courseRef.classId,
+            cpi = courseRef.cpi,
+            courseName = courseName.ifBlank { snapshot.title },
+            enabledKindsCsv = enabledKinds.sorted().joinToString(","),
+            workSubmitMode = workSubmitMode,
+            status = StudyPlanStatus.RUNNING,
+            totalTasks = tasks.size,
+            completedTasks = 0,
+            lastMessage = "学习计划已启动（共 ${tasks.size} 个任务点）",
+            createdAtMs = nowMs,
+            updatedAtMs = nowMs,
+        )
+        storage.planDao.upsert(plan)
+        storage.taskDao.upsertAll(tasks)
+        storage.appendLog(planId, "", "INFO", "plan", "已创建并启动计划，包含 ${tasks.size} 个任务点")
+        launchPlanExecution(planId)
+        return AppResult.Success(plan)
+    }
+
+    /** 恢复暂停或存在失败/待重试任务的计划。 */
+    suspend fun resumePlan(planId: String): AppResult<Unit> {
+        accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
+        storage.planDao.getById(planId) ?: return AppResult.Failure(DomainError.NotFound("未找到目标学习计划"))
+        val nowMs = storage.timeProvider.currentTimeMillis()
+        val tasks = storage.taskDao.getByPlan(planId)
+        for (task in tasks) {
+            if (task.status in RESUMABLE_STATUSES) {
+                storage.taskDao.updateExecutionState(
+                    taskId = task.taskId,
+                    status = StudyTaskStatus.PENDING,
+                    playedSec = task.playedSec,
+                    mediaPlanJson = null,
+                    failureClass = "",
+                    failureDetail = "",
+                    updatedAtMs = nowMs,
+                )
+            }
+        }
+        val doneCount = tasks.count { it.status == StudyTaskStatus.COMPLETED }
+        storage.planDao.updateProgress(planId, StudyPlanStatus.RUNNING, doneCount, "正在恢复执行", nowMs)
+        launchPlanExecution(planId)
+        return AppResult.Success(Unit)
+    }
+
+    /** 暂停指定计划，等待旧执行协程退出并保留播放秒数断点。 */
+    suspend fun pausePlan(planId: String, reason: String = "已暂停，可随时恢复") {
+        cancelAndAwaitPlanJob(planId)
+        val nowMs = storage.timeProvider.currentTimeMillis()
+        val tasks = storage.taskDao.getByPlan(planId)
+        for (task in tasks) {
+            if (task.status == StudyTaskStatus.RUNNING || task.status == StudyTaskStatus.VERIFYING) {
+                storage.taskDao.updateExecutionState(
+                    taskId = task.taskId,
+                    status = StudyTaskStatus.PAUSED,
+                    playedSec = task.playedSec,
+                    mediaPlanJson = null,
+                    failureClass = "",
+                    failureDetail = reason,
+                    updatedAtMs = nowMs,
+                )
+            }
+        }
+        val done = tasks.count { it.status == StudyTaskStatus.COMPLETED }
+        storage.planDao.updateProgress(planId, StudyPlanStatus.PAUSED, done, reason, nowMs)
+        storage.appendLog(planId, "", "INFO", "plan", reason)
+        refreshServiceStatus()
+        if (activeJobs.isEmpty()) serviceController.stopIfIdle()
+    }
+
+    /** 停止并终止指定计划。 */
+    suspend fun stopPlan(planId: String) {
+        cancelAndAwaitPlanJob(planId)
+        val nowMs = storage.timeProvider.currentTimeMillis()
+        val tasks = storage.taskDao.getByPlan(planId)
+        for (task in tasks) {
+            if (task.status in STOPPABLE_TASK_STATUSES) {
+                storage.taskDao.updateExecutionState(
+                    taskId = task.taskId,
+                    status = StudyTaskStatus.PAUSED,
+                    playedSec = task.playedSec,
+                    mediaPlanJson = null,
+                    failureClass = "",
+                    failureDetail = "计划已手动停止",
+                    updatedAtMs = nowMs,
+                )
+            }
+        }
+        val done = tasks.count { it.status == StudyTaskStatus.COMPLETED }
+        storage.planDao.updateProgress(planId, StudyPlanStatus.STOPPED, done, "计划已停止", nowMs)
+        refreshServiceStatus()
+        if (activeJobs.isEmpty()) serviceController.stopIfIdle()
+    }
+
+    override suspend fun pauseAllPlans(reason: String, isSystemTimeout: Boolean) {
+        for (planId in activeJobs.keys.toList()) {
+            pausePlan(planId, reason = reason)
+        }
+        if (isSystemTimeout) {
+            mutableServiceStatus.update { current ->
+                current.copy(
+                    activePlanCount = activeJobs.size,
+                    pausedBySystemTimeout = true,
+                )
+            }
+        }
+    }
+
+    suspend fun deletePlan(planId: String) {
+        cancelAndAwaitPlanJob(planId)
+        for (task in storage.taskDao.getByPlan(planId)) {
+            workCoordinator.clearDraftsForTask(task.taskId)
+        }
+        storage.taskDao.deleteByPlan(planId)
+        storage.planDao.deleteById(planId)
+        planGenerations.remove(planId)
+        refreshServiceStatus()
+        if (activeJobs.isEmpty()) serviceController.stopIfIdle()
+    }
+
+    suspend fun verifyTaskStatus(taskId: String): AppResult<Boolean> {
+        accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
+        val task = storage.taskDao.getById(taskId)
+            ?: return AppResult.Failure(DomainError.NotFound("未找到目标任务"))
+        val res = mediaRunner.verifyTaskStatus(taskId)
+        if (res is AppResult.Success) {
+            recomputePlanProgress(task.planId, finalize = true)
+        }
+        return res
+    }
+
+    suspend fun submitReviewedWork(taskId: String): AppResult<String> {
+        accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
+        val task = storage.taskDao.getById(taskId)
+            ?: return AppResult.Failure(DomainError.NotFound("未找到测验任务"))
+        val res = workCoordinator.submitReviewedWork(taskId) { submitted ->
+            mediaRunner.verifyAfterExecution(submitted)
+        }
+        recomputePlanProgress(task.planId, finalize = true)
+        return res
+    }
+
+    suspend fun updateRuntimeSettings(settings: StudyRuntimeSettings): AppResult<Unit> {
+        storage.preferencesRepository.updateSettings(settings)
+        syncGateLimits(settings)
+        pacingInitialized.set(true)
+        return mediaRunner.updatePacing(
+            CxPacingConfig(
+                chapterConcurrency = settings.perAccountConcurrency,
+                requestIntervalMs = settings.requestIntervalMs,
+                requestIntervalFloorMs = (settings.requestIntervalMs / 2L).coerceAtLeast(MIN_FLOOR_INTERVAL_MS),
+            ),
+        )
+    }
+
+    fun decodeChapters(chaptersJson: String): List<CxChapter> = mediaRunner.decodeChapters(chaptersJson)
+
+    private fun launchPlanExecution(planId: String) {
+        val generation = nextPlanGeneration(planId)
+        activeJobs.remove(planId)?.cancel()
+        val job = appScope.launch(start = CoroutineStart.LAZY) {
+            try {
+                ensureInitialPacingSynced()
+                executePlanLoop(planId, generation)
+            } catch (_: CancellationException) {
+                // 取消由 pausePlan / stopPlan / 授权变更落盘
+            } finally {
+                activeJobs.remove(planId, coroutineContext[Job])
+                refreshServiceStatus()
+                if (activeJobs.isEmpty()) serviceController.stopIfIdle()
+            }
+        }
+        activeJobs[planId] = job
+        mutableServiceStatus.update { current ->
+            current.copy(
+                activePlanCount = activeJobs.size,
+                pausedBySystemTimeout = false,
+            )
+        }
+        serviceController.ensureRunning()
+        refreshServiceStatus()
+        job.start()
+    }
+
+    private suspend fun executePlanLoop(planId: String, generation: Long) {
+        val plan = storage.planDao.getById(planId) ?: return
+        val pendingTasks = storage.taskDao.getByPlan(planId).filter {
+            it.status == StudyTaskStatus.PENDING || it.status == StudyTaskStatus.PAUSED
+        }
+        val accountGate = gateForAccount(plan.accountId)
+        coroutineScope {
+            pendingTasks.map { task ->
+                async {
+                    globalGate.withPermit {
+                        accountGate.withPermit { runSingleTask(plan, task, generation) }
+                    }
+                }
+            }.awaitAll()
+        }
+        if (isPlanGenerationActive(planId, generation)) {
+            recomputePlanProgress(planId, finalize = true, expectedGeneration = generation)
+        }
+    }
+
+    private suspend fun runSingleTask(plan: StudyPlanEntity, initialTask: StudyTaskEntity, generation: Long) {
+        if (!isPlanGenerationActive(plan.planId, generation)) return
+        val task = storage.taskDao.getById(initialTask.taskId) ?: return
+        if (task.status == StudyTaskStatus.COMPLETED || task.status == StudyTaskStatus.WAITING_REVIEW) return
+        updateServiceActiveTask(plan.courseName, task.title)
+        storage.taskDao.updateExecutionState(
+            taskId = task.taskId,
+            status = StudyTaskStatus.RUNNING,
+            playedSec = task.playedSec,
+            mediaPlanJson = null,
+            failureClass = "",
+            failureDetail = "",
+            updatedAtMs = storage.timeProvider.currentTimeMillis(),
+        )
+        val result: AppResult<Unit> = when (task.kind) {
+            KIND_VIDEO, KIND_AUDIO -> mediaRunner.executeMediaTask(task) {
+                isPlanGenerationActive(plan.planId, generation)
+            }
+
+            KIND_DOCUMENT -> mediaRunner.executeDocumentTask(task)
+            KIND_QUIZ -> executeQuizTask(plan, task)
+            else -> markSkippedTask(task)
+        }
+        if (!isPlanGenerationActive(plan.planId, generation)) return
+        if (result is AppResult.Failure) {
+            handleTaskFailure(task, result.error)
+        }
+        recomputePlanProgress(plan.planId, expectedGeneration = generation)
+    }
+
+    private suspend fun executeQuizTask(plan: StudyPlanEntity, task: StudyTaskEntity): AppResult<Unit> {
+        val quizRes = workCoordinator.executeQuizTask(
+            task = task,
+            submitMode = plan.workSubmitMode,
+            tikuGate = tikuGate,
+            onVerifyAfterSubmit = { mediaRunner.verifyAfterExecution(it) },
+        )
+        return when (quizRes) {
+            is AppResult.Success -> AppResult.Success(Unit)
+            is AppResult.Failure -> quizRes
+        }
+    }
+
+    private suspend fun markSkippedTask(task: StudyTaskEntity): AppResult<Unit> {
+        storage.taskDao.updateExecutionState(
+            taskId = task.taskId,
+            status = StudyTaskStatus.SKIPPED,
+            playedSec = 0,
+            mediaPlanJson = null,
+            failureClass = "",
+            failureDetail = "当前任务类型暂不支持自动执行",
+            updatedAtMs = storage.timeProvider.currentTimeMillis(),
+        )
+        return AppResult.Success(Unit)
+    }
+
+    private suspend fun handleTaskFailure(task: StudyTaskEntity, error: DomainError) {
+        val latest = storage.taskDao.getById(task.taskId) ?: task
+        val parsed = StudyNativeErrorCodec.decode(error.message)
+        val nextStatus = when (parsed.failureClass) {
+            "verification_required" -> StudyTaskStatus.NEEDS_VERIFICATION
+            "identity_invalid" -> StudyTaskStatus.AUTH_EXPIRED
+            "submission_unknown" -> StudyTaskStatus.SUBMISSION_UNKNOWN
+            "stopped", "cancelled" -> StudyTaskStatus.PAUSED
+            else -> StudyTaskStatus.FAILED
+        }
+        val cleanDetail = Redactor.redactText(parsed.detail)
+        storage.taskDao.updateExecutionState(
+            taskId = latest.taskId,
+            status = nextStatus,
+            playedSec = latest.playedSec,
+            mediaPlanJson = null,
+            failureClass = parsed.failureClass,
+            failureDetail = cleanDetail,
+            updatedAtMs = storage.timeProvider.currentTimeMillis(),
+        )
+        storage.appendLog(latest.planId, latest.taskId, "WARN", parsed.failureClass, "${latest.title}: $cleanDetail")
+    }
+
+    private suspend fun recomputePlanProgress(
+        planId: String,
+        finalize: Boolean = false,
+        expectedGeneration: Long? = null,
+    ) {
+        if (expectedGeneration != null && !isPlanGenerationActive(planId, expectedGeneration)) return
+        val plan = storage.planDao.getById(planId) ?: return
+        if (expectedGeneration != null &&
+            (plan.status == StudyPlanStatus.PAUSED || plan.status == StudyPlanStatus.STOPPED)
+        ) {
+            return
+        }
+        val tasks = storage.taskDao.getByPlan(planId)
+        val completed = tasks.count { it.status in FINISHED_STATUSES }
+        val hasReview = tasks.any { it.status == StudyTaskStatus.WAITING_REVIEW }
+        val hasAttention = tasks.any { it.status in ATTENTION_STATUSES }
+        val nextStatus = resolveNextPlanStatus(
+            current = plan.status,
+            allFinished = completed == tasks.size,
+            finalize = finalize,
+            needsAttention = hasReview || hasAttention,
+        )
+        val message = resolvePlanStatusMessage(nextStatus, completed, tasks.size, hasReview, plan.lastMessage)
+        storage.planDao.updateProgress(planId, nextStatus, completed, message, storage.timeProvider.currentTimeMillis())
+        refreshServiceStatus()
+    }
+
+    private fun resolveNextPlanStatus(
+        current: String,
+        allFinished: Boolean,
+        finalize: Boolean,
+        needsAttention: Boolean,
+    ): String = when {
+        allFinished -> StudyPlanStatus.COMPLETED
+        !finalize -> current
+        needsAttention -> StudyPlanStatus.ATTENTION_REQUIRED
+        else -> StudyPlanStatus.PAUSED
+    }
+
+    private fun resolvePlanStatusMessage(
+        status: String,
+        completed: Int,
+        total: Int,
+        hasReview: Boolean,
+        fallback: String,
+    ): String = when (status) {
+        StudyPlanStatus.COMPLETED -> "全部任务点已完成并通过平台核验"
+        StudyPlanStatus.ATTENTION_REQUIRED -> if (hasReview) "有章节测验等待审阅确认" else "部分任务存在异常需处理"
+        StudyPlanStatus.RUNNING -> "已完成 $completed / $total"
+        else -> fallback
+    }
+
+    private suspend fun persistCourseSnapshot(
+        accountId: String,
+        courseRef: CxCourseRef,
+        existing: StudyCourseSnapshotEntity?,
+        snap: CxCourseSnapshot,
+    ) {
+        val allPoints = snap.chapters
+            .filterNot { it.isGroup || it.closed }
+            .flatMap { it.attachments }
+            .filter { it.taskPointId.isNotBlank() }
+        storage.snapshotDao.upsert(
+            StudyCourseSnapshotEntity(
+                accountId = accountId,
+                courseId = courseRef.courseId,
+                clazzId = courseRef.classId,
+                cpi = courseRef.cpi,
+                title = snap.title.ifBlank { existing?.title.orEmpty() },
+                teacher = snap.teacher.ifBlank { existing?.teacher.orEmpty() },
+                coverUrl = existing?.coverUrl.orEmpty(),
+                platformState = existing?.platformState ?: "active",
+                platformModifiedAt = snap.platformModifiedAt,
+                chaptersJson = mediaRunner.encodeChapters(snap.chapters),
+                totalTaskPoints = allPoints.size,
+                passedTaskPoints = allPoints.count { it.passed },
+                syncedAtMs = storage.timeProvider.currentTimeMillis(),
+            ),
+        )
+    }
+
+    private suspend fun ensureInitialPacingSynced() {
+        if (!pacingInitialized.compareAndSet(false, true)) return
+        val settings = storage.preferencesRepository.getCurrentSettings()
+        syncGateLimits(settings)
+        mediaRunner.updatePacing(
+            CxPacingConfig(
+                chapterConcurrency = settings.perAccountConcurrency,
+                requestIntervalMs = settings.requestIntervalMs,
+                requestIntervalFloorMs = (settings.requestIntervalMs / 2L).coerceAtLeast(MIN_FLOOR_INTERVAL_MS),
+            ),
+        )
+    }
+
+    private fun syncGateLimits(settings: StudyRuntimeSettings) {
+        currentPerAccountConcurrency = settings.perAccountConcurrency
+        globalGate.updateLimit(settings.globalConcurrency)
+        tikuGate.updateLimit(settings.tikuConcurrency)
+        for (gate in accountGates.values) {
+            gate.updateLimit(settings.perAccountConcurrency)
+        }
+    }
+
+    private fun gateForAccount(accountId: String): DynamicConcurrencyGate = accountGates.computeIfAbsent(accountId) {
+        DynamicConcurrencyGate(currentPerAccountConcurrency)
+    }
+
+    private suspend fun cancelAndAwaitPlanJob(planId: String) {
+        nextPlanGeneration(planId)
+        val oldJob = activeJobs.remove(planId)
+        if (oldJob != null) {
+            oldJob.cancel()
+            withTimeoutOrNull(STOP_JOIN_TIMEOUT_MS) { oldJob.join() }
+        }
+    }
+
+    private fun nextPlanGeneration(planId: String): Long =
+        planGenerations.computeIfAbsent(planId) { AtomicLong(0L) }.incrementAndGet()
+
+    private fun isPlanGenerationActive(planId: String, generation: Long): Boolean =
+        planGenerations[planId]?.get() == generation
+
+    private fun buildStructureHint(snapshot: StudyCourseSnapshotEntity): CxCourseStructureHint? {
+        if (snapshot.platformModifiedAt <= 0L) return null
+        val indexes = LinkedHashMap<String, List<Int>>()
+        decodeChapters(snapshot.chaptersJson)
+            .filterNot { it.isGroup || it.closed || it.chapterId.isBlank() }
+            .forEach { chapter ->
+                val cards = chapter.attachments.map { it.cardIndex }.distinct().sorted()
+                if (cards.isNotEmpty()) indexes[chapter.chapterId] = cards
+            }
+        return if (indexes.isEmpty()) null else CxCourseStructureHint(snapshot.platformModifiedAt, indexes)
+    }
+
+    private fun buildTasksFromChapters(
+        planId: String,
+        accountId: String,
+        courseRef: CxCourseRef,
+        chapters: List<CxChapter>,
+        selectedChapterIds: Set<String>,
+        enabledKinds: Set<String>,
+        nowMs: Long,
+    ): List<StudyTaskEntity> {
+        val list = ArrayList<StudyTaskEntity>()
+        var order = 0
+        chapters
+            .filterNot { it.isGroup || it.closed }
+            .filter { selectedChapterIds.isEmpty() || it.chapterId in selectedChapterIds }
+            .forEach { chapter ->
+                chapter.attachments
+                    .filter { isEligibleAttachment(it, enabledKinds) }
+                    .forEach { att ->
+                        list.add(
+                            StudyTaskEntity(
+                                taskId = "task_${UUID.randomUUID()}",
+                                planId = planId,
+                                accountId = accountId,
+                                courseId = courseRef.courseId,
+                                clazzId = courseRef.classId,
+                                cpi = courseRef.cpi,
+                                chapterId = chapter.chapterId,
+                                chapterTitle = chapter.title.ifBlank { chapter.number },
+                                cardIndex = att.cardIndex,
+                                objectId = att.objectId,
+                                jobId = att.taskPointId,
+                                kind = att.kind,
+                                title = att.title.ifBlank { "${chapter.title} (${att.kind})" },
+                                status = StudyTaskStatus.PENDING,
+                                durationSec = att.durationSeconds.toInt().coerceAtLeast(0),
+                                playedSec = att.playedSeconds.toInt().coerceAtLeast(0),
+                                sortOrder = order++,
+                                updatedAtMs = nowMs,
+                            ),
+                        )
+                    }
+            }
+        return list
+    }
+
+    private fun isEligibleAttachment(att: CxAttachment, enabledKinds: Set<String>): Boolean =
+        att.taskPointId.isNotBlank() && !att.passed && att.kind in enabledKinds && att.kind in SUPPORTED_KINDS
+
+    private fun updateServiceActiveTask(courseTitle: String, taskTitle: String) {
+        mutableServiceStatus.update { current ->
+            current.copy(
+                activePlanCount = activeJobs.size,
+                activeCourseTitle = courseTitle,
+                activeTaskTitle = taskTitle,
+            )
+        }
+    }
+
+    private fun refreshServiceStatus() {
+        val ticket = statusEpoch.incrementAndGet()
+        appScope.launch {
+            statusMutex.withLock {
+                if (ticket < statusEpoch.get()) return@withLock
+                val activeIds = activeJobs.keys.toList()
+                var completed = 0
+                var total = 0
+                var courseTitle = mutableServiceStatus.value.activeCourseTitle
+                for (id in activeIds) {
+                    val p = storage.planDao.getById(id) ?: continue
+                    completed += p.completedTasks
+                    total += p.totalTasks
+                    if (courseTitle.isBlank()) courseTitle = p.courseName
+                }
+                if (ticket < statusEpoch.get()) return@withLock
+                val currentCount = activeJobs.size
+                mutableServiceStatus.update { current ->
+                    current.copy(
+                        activePlanCount = currentCount,
+                        activeCourseTitle = if (currentCount == 0) "" else courseTitle,
+                        activeTaskTitle = if (currentCount == 0) "" else current.activeTaskTitle,
+                        completedTasks = if (currentCount == 0) 0 else completed,
+                        totalTasks = if (currentCount == 0) 0 else total,
+                    )
+                }
+            }
+        }
+    }
+
+    companion object {
+        const val KIND_VIDEO = "video"
+        const val KIND_AUDIO = "audio"
+        const val KIND_DOCUMENT = "document"
+        const val KIND_QUIZ = "quiz"
+        val SUPPORTED_KINDS = setOf(KIND_VIDEO, KIND_AUDIO, KIND_DOCUMENT, KIND_QUIZ)
+
+        private val RESUMABLE_STATUSES = setOf(
+            StudyTaskStatus.PAUSED,
+            StudyTaskStatus.FAILED,
+            StudyTaskStatus.AUTH_EXPIRED,
+            StudyTaskStatus.NEEDS_VERIFICATION,
+        )
+        private val STOPPABLE_TASK_STATUSES = setOf(
+            StudyTaskStatus.RUNNING,
+            StudyTaskStatus.PENDING,
+            StudyTaskStatus.VERIFYING,
+        )
+        private val FINISHED_STATUSES = setOf(StudyTaskStatus.COMPLETED, StudyTaskStatus.SKIPPED)
+        private val ATTENTION_STATUSES = setOf(
+            StudyTaskStatus.NEEDS_VERIFICATION,
+            StudyTaskStatus.AUTH_EXPIRED,
+            StudyTaskStatus.SUBMISSION_UNKNOWN,
+            StudyTaskStatus.FAILED,
+        )
+        private const val MIN_FLOOR_INTERVAL_MS = 100L
+        private const val STOP_JOIN_TIMEOUT_MS = 2_000L
+    }
+}

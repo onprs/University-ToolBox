@@ -17,6 +17,7 @@
 }
 -keep class io.github.onprs.encryption.engine.NativeLicenseBridge { *; }
 -keep class io.github.onprs.encryption.engine.NativeVerificationSnapshot { *; }
+-keep class io.github.onprs.universitytoolbox.core.byebyeocsnative.ByebyeocsJniBridge { *; }
 
 # Room 数据库实体与 DAO
 -keep class * extends androidx.room.RoomDatabase
