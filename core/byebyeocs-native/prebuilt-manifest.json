@@ -4,21 +4,21 @@
   "androidApi": 26,
   "tags": ["secretfont_external"],
   "upstreams": {
-    "chaoxing": "v0.1.2-0.20261219022754-a72835bb7ee2",
-    "tiku": "v0.1.1-0.20261219033348-86e493e44153"
+    "chaoxing": "v0.2.0",
+    "tiku": "v0.2.0"
   },
   "libraries": {
     "arm64-v8a": {
       "file": "src/main/jniLibs/arm64-v8a/libbyebyeocs_core.so",
-      "sha256": "a16d5cd7ef65c59810d848b67fe759e627f23e9995b3161ecccfdaf2e3d8f1b2"
+      "sha256": "c2504724ca61058f98f9bd1497ae64b1321b9f2d699f21afb927998dc2f2ec45"
     },
     "armeabi-v7a": {
       "file": "src/main/jniLibs/armeabi-v7a/libbyebyeocs_core.so",
-      "sha256": "851daa8e88178b264b424fcebad4659de340f8bebbd5ce8ee39b52a5fceac7ab"
+      "sha256": "f9cff7f71215ef8c4bd3281a2bbdea36796a20467ac46f56ad55e4d97ae1b13c"
     },
     "x86_64": {
       "file": "src/main/jniLibs/x86_64/libbyebyeocs_core.so",
-      "sha256": "628254a35e65960de3ce6e4128be73b7eac6bf9d856173c1a17360dbe2965b3d"
+      "sha256": "2a1f2b77f8449010a758cfb0c49641d41372324c93ccc442a9ca69e1bf71a6b1"
     }
   }
 }

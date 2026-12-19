@@ -131,6 +131,8 @@ data class CxChapter(
     val title: String = "",
     @SerialName("sort_order")
     val sortOrder: Int = 0,
+    @SerialName("card_indexes")
+    val cardIndexes: List<Int> = emptyList(),
     val attachments: List<CxAttachment> = emptyList(),
 )
 
@@ -294,12 +296,21 @@ data class CxSecretFontStatus(
 @Serializable
 data class CxPacingConfig(
     @SerialName("chapter_concurrency")
-    val chapterConcurrency: Int = 2,
+    val chapterConcurrency: Int = DEFAULT_CHAPTER_CONCURRENCY,
     @SerialName("request_interval_ms")
-    val requestIntervalMs: Long = 400L,
+    val requestIntervalMs: Long = DEFAULT_REQUEST_INTERVAL_MS,
     @SerialName("request_interval_floor_ms")
-    val requestIntervalFloorMs: Long = 150L,
-)
+    val requestIntervalFloorMs: Long = DEFAULT_REQUEST_INTERVAL_FLOOR_MS,
+    @SerialName("request_burst")
+    val requestBurst: Int = DEFAULT_REQUEST_BURST,
+) {
+    companion object {
+        const val DEFAULT_CHAPTER_CONCURRENCY = 12
+        const val DEFAULT_REQUEST_INTERVAL_MS = 40L
+        const val DEFAULT_REQUEST_INTERVAL_FLOOR_MS = 13L
+        const val DEFAULT_REQUEST_BURST = 4
+    }
+}
 
 @Serializable
 data class TikuEnvelopeRequest(

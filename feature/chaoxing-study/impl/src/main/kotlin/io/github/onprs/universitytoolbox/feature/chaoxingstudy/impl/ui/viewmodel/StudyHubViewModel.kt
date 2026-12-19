@@ -19,10 +19,12 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.S
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.StudyPlanCoordinator
 import javax.inject.Inject
 import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
@@ -68,6 +70,13 @@ class StudyHubViewModel @Inject constructor(
     private val searchQuery = MutableStateFlow("")
     private val isSyncingCourses = MutableStateFlow(false)
     private val statusMessage = MutableStateFlow<String?>(null)
+    private val autoSyncedAccountIds = LinkedHashSet<String>()
+    private var latestAccounts: List<ChaoxingSharedAccount> = emptyList()
+    private var courseSyncJob: Job? = null
+    private var syncingAccountId: String? = null
+    private var syncGeneration: Long = 0L
+    private var lastObservedAccountId: String? = null
+    private var lastAutoTargetAccountId: String? = null
 
     private val accountsFlow = sessionProvider.observeAccounts()
 
@@ -128,9 +137,13 @@ class StudyHubViewModel @Inject constructor(
         viewModelScope.launch {
             planCoordinator.recoverInterruptedTasks()
         }
+        observeAccountAndAutoSync()
     }
 
     fun selectAccount(accountId: String) {
+        if (syncingAccountId != null && syncingAccountId != accountId) {
+            cancelCourseSync()
+        }
         selectedAccountId.value = accountId
         statusMessage.value = null
     }
@@ -140,17 +153,110 @@ class StudyHubViewModel @Inject constructor(
     }
 
     fun syncCourses() {
-        val accountId = uiState.value.selectedAccount?.accountId ?: return
-        if (isSyncingCourses.value) return
+        val accountId = resolveCurrentSelectedAccountId() ?: return
+        syncCoursesForAccount(accountId = accountId, showSuccessMessage = true)
+    }
+
+    private fun observeAccountAndAutoSync() {
         viewModelScope.launch {
-            isSyncingCourses.value = true
-            statusMessage.value = null
-            when (val res = planCoordinator.syncCourses(accountId)) {
-                is AppResult.Success -> statusMessage.value = "已同步 ${res.data.size} 门课程"
-                is AppResult.Failure -> statusMessage.value = StudyNativeErrorCodec.decode(res.error.message).detail
+            combine(
+                licenseCoordinator.state,
+                remoteGovernanceRepository.disabledTools,
+                accountsFlow,
+                selectedAccountId,
+            ) { _, disabledMap, accounts, explicitId ->
+                val granted = licenseCoordinator.evaluateAccess(
+                    target = StudyToolTarget,
+                    isRemoteDisabled = CHAOXING_STUDY_TOOL_ID in disabledMap,
+                ) is AccessDecision.Granted
+                val resolved = accounts.firstOrNull { it.accountId == explicitId } ?: accounts.firstOrNull()
+                AutoSyncContext(granted = granted, accounts = accounts, resolvedAccount = resolved)
+            }.distinctUntilChanged().collect { ctx ->
+                latestAccounts = ctx.accounts
+                val activeValidIds = ctx.accounts
+                    .filter { it.isSessionActive }
+                    .mapTo(HashSet()) { it.accountId }
+                autoSyncedAccountIds.retainAll(activeValidIds)
+
+                val resolvedId = ctx.resolvedAccount?.accountId
+                if (lastObservedAccountId != resolvedId) {
+                    lastObservedAccountId = resolvedId
+                    statusMessage.value = null
+                    if (syncingAccountId != null && syncingAccountId != resolvedId) {
+                        cancelCourseSync()
+                    }
+                }
+
+                val autoTargetId = if (ctx.granted && ctx.resolvedAccount?.isSessionActive == true) {
+                    resolvedId
+                } else {
+                    null
+                }
+                if (lastAutoTargetAccountId != autoTargetId) {
+                    lastAutoTargetAccountId = autoTargetId
+                    if (autoTargetId != null && autoTargetId !in autoSyncedAccountIds) {
+                        syncCoursesForAccount(accountId = autoTargetId, showSuccessMessage = false)
+                    }
+                }
             }
-            isSyncingCourses.value = false
         }
+    }
+
+    private fun syncCoursesForAccount(accountId: String, showSuccessMessage: Boolean) {
+        if (courseSyncJob?.isActive == true && syncingAccountId == accountId) {
+            return
+        }
+        cancelCourseSync()
+        val generation = ++syncGeneration
+        syncingAccountId = accountId
+        isSyncingCourses.value = true
+        statusMessage.value = null
+        courseSyncJob = viewModelScope.launch {
+            try {
+                when (val res = planCoordinator.syncCourses(accountId)) {
+                    is AppResult.Success -> {
+                        if (syncGeneration == generation) {
+                            autoSyncedAccountIds += accountId
+                            if (showSuccessMessage && resolveCurrentSelectedAccountId() == accountId) {
+                                statusMessage.value = "已同步 ${res.data.size} 门课程"
+                            }
+                        }
+                    }
+
+                    is AppResult.Failure -> {
+                        if (syncGeneration == generation && resolveCurrentSelectedAccountId() == accountId) {
+                            statusMessage.value = StudyNativeErrorCodec.decode(res.error.message).detail
+                        }
+                    }
+                }
+            } finally {
+                if (syncGeneration == generation) {
+                    courseSyncJob = null
+                    syncingAccountId = null
+                    isSyncingCourses.value = false
+                }
+            }
+        }
+    }
+
+    private fun resolveCurrentSelectedAccountId(): String? {
+        val explicitId = selectedAccountId.value
+        return latestAccounts.firstOrNull { it.accountId == explicitId }?.accountId
+            ?: latestAccounts.firstOrNull()?.accountId
+            ?: lastObservedAccountId
+    }
+
+    private fun cancelCourseSync() {
+        syncGeneration++
+        courseSyncJob?.cancel()
+        courseSyncJob = null
+        syncingAccountId = null
+        isSyncingCourses.value = false
+    }
+
+    override fun onCleared() {
+        cancelCourseSync()
+        super.onCleared()
     }
 
     fun pausePlan(planId: String) {
@@ -173,6 +279,12 @@ class StudyHubViewModel @Inject constructor(
     fun clearMessage() {
         statusMessage.value = null
     }
+
+    private data class AutoSyncContext(
+        val granted: Boolean,
+        val accounts: List<ChaoxingSharedAccount>,
+        val resolvedAccount: ChaoxingSharedAccount?,
+    )
 
     private object StudyToolTarget : LicenseProtectedTarget {
         override val id: String = CHAOXING_STUDY_TOOL_ID

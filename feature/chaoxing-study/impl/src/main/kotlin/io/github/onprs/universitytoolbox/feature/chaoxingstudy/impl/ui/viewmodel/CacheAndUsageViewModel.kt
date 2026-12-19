@@ -14,6 +14,7 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.Study
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.TikuRepository
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.TikuUsageSummary
 import javax.inject.Inject
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -26,7 +27,7 @@ data class CacheAndUsageUiState(
     val cacheEntries: List<TikuCacheEntryEntity> = emptyList(),
     val cacheFilter: String = "",
     val settings: StudyRuntimeSettings = StudyRuntimeSettings(),
-    val secretFontState: SecretFontAssetState = SecretFontAssetState(),
+    val secretFontState: SecretFontAssetState = SecretFontAssetState(isStatusReady = false),
     val statusMessage: String? = null,
 ) {
     val filteredCacheEntries: List<TikuCacheEntryEntity>
@@ -50,6 +51,7 @@ class CacheAndUsageViewModel @Inject constructor(
 
     private val cacheFilter = MutableStateFlow("")
     private val statusMessage = MutableStateFlow<String?>(null)
+    private var downloadFontJob: Job? = null
 
     private val repoFlow = combine(
         tikuRepository.observeUsageSummary(),
@@ -113,8 +115,13 @@ class CacheAndUsageViewModel @Inject constructor(
         }
     }
 
+    fun resetRuntimeSettings() {
+        saveRuntimeSettings(StudyRuntimeSettings())
+    }
+
     fun downloadSecretFont() {
-        viewModelScope.launch {
+        if (downloadFontJob?.isActive == true) return
+        downloadFontJob = viewModelScope.launch {
             statusMessage.value = null
             when (val res = secretFontAssetManager.downloadAndVerify()) {
                 is AppResult.Success -> statusMessage.value = "测验字体参考库已下载并校验就绪"

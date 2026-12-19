@@ -13,6 +13,8 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.C
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPreferencesRepository
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.SecretFontAssetManager
 import java.io.File
+import java.security.MessageDigest
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.test.runTest
@@ -76,6 +78,49 @@ class SecretFontAssetManagerTest {
     fun `releaseMemoryIfLoaded skips native call when reference was never loaded`() = runTest {
         manager.releaseMemoryIfLoaded()
         assertEquals(0, bridge.fontReleaseCalls)
+    }
+
+    @Test
+    fun `downloadAndVerify reuses verified local asset without network call`() = runTest {
+        val sampleBytes = "verified-secretfont-payload".toByteArray()
+        val expectedHash = MessageDigest.getInstance("SHA-256")
+            .digest(sampleBytes)
+            .joinToString(separator = "") { "%02x".format(it) }
+        val networkCalls = AtomicInteger(0)
+        val guardedClient = OkHttpClient.Builder()
+            .addInterceptor {
+                networkCalls.incrementAndGet()
+                throw AssertionError("本地已有完整校验文件时不应触发网络下载")
+            }
+            .build()
+        val json = Json { ignoreUnknownKeys = true }
+        val transport = OkHttpHostTransport(OkHttpClient(), json)
+        val gateway = NativeCoreGateway(bridge, transport, NoopCache, json, UnconfinedDispatchers)
+        val prefs = StudyPreferencesRepository(db.preferenceDao())
+        val customManager = SecretFontAssetManager(
+            context = context,
+            rootHttpClient = guardedClient,
+            nativeGateway = gateway,
+            preferencesRepository = prefs,
+            dispatchers = UnconfinedDispatchers,
+            expectedSha256 = expectedHash,
+        )
+
+        val dir = File(context.noBackupFilesDir, SecretFontAssetManager.ASSET_DIR_NAME).apply { mkdirs() }
+        File(dir, "secretfont_reference.bin.gz").writeBytes(sampleBytes)
+
+        val first = customManager.downloadAndVerify()
+        assertTrue(first is AppResult.Success)
+        assertEquals(0, networkCalls.get())
+        assertEquals(1, bridge.fontLoadCalls)
+        assertTrue(customManager.state.value.isStatusReady)
+        assertTrue(customManager.state.value.isDownloaded)
+        assertTrue(customManager.state.value.isLoadedInMemory)
+
+        val second = customManager.downloadAndVerify()
+        assertTrue(second is AppResult.Success)
+        assertEquals(0, networkCalls.get())
+        assertEquals(1, bridge.fontLoadCalls)
     }
 
     private object NoopCache : NativeHostCache {

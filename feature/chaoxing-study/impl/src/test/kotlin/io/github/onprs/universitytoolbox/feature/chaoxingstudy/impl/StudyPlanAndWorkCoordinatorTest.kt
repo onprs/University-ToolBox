@@ -25,7 +25,9 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.StudyNativeErrorCodec
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.ChaoxingStudyDatabase
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPlanStatus
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPreferenceEntity
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPreferencesRepository
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyRuntimeSettings
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyTaskStatus
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.TikuSecretCipher
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.TikuSlotRole
@@ -60,8 +62,10 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -399,6 +403,174 @@ class StudyPlanAndWorkCoordinatorTest {
         assertEquals(2, calls)
     }
 
+    @Test
+    fun `v0_2_0 pacing keeps chapter concurrency and hint preserves card indexes and empty chapters`() = runTest {
+        var secondDiscoverParams: String? = null
+        var discoverCount = 0
+        bridge.cxHandler = { method, paramsJson ->
+            when (method) {
+                "engine.update_pacing" -> CX_MOCK_RESPONSES.getValue("engine.update_pacing")
+                "course.discover" -> {
+                    discoverCount++
+                    if (discoverCount == 2) secondDiscoverParams = paramsJson
+                    CX_DISCOVER_WITH_CARD_INDEXES_AND_EMPTY_CHAPTER
+                }
+
+                else -> CX_EMPTY_OK
+            }
+        }
+
+        val ref = CxCourseRef("c_v2", "cl_v2", "cp_v2")
+        assertTrue(planCoordinator.discoverCourse("acc-1", ref) is AppResult.Success)
+        val initPacing = json.parseToJsonElement(bridge.lastCxCreateConfigJson.orEmpty())
+            .jsonObject["pacing"]!!.jsonObject
+        assertEquals(EXPECTED_CHAPTER_CONCURRENCY, initPacing["chapter_concurrency"]!!.jsonPrimitive.int)
+        assertEquals(EXPECTED_INTERVAL_MS, initPacing["request_interval_ms"]!!.jsonPrimitive.long)
+        assertEquals(EXPECTED_REQUEST_BURST, initPacing["request_burst"]!!.jsonPrimitive.int)
+
+        assertTrue(planCoordinator.discoverCourse("acc-1", ref) is AppResult.Success)
+        val hintIndexes = json.parseToJsonElement(secondDiscoverParams.orEmpty())
+            .jsonObject["hint"]!!.jsonObject["indexes"]!!.jsonObject
+        assertEquals(listOf(0, 2), hintIndexes["ch_cards"]!!.jsonArray.map { it.jsonPrimitive.int })
+        assertEquals(emptyList<Int>(), hintIndexes["ch_empty"]!!.jsonArray.map { it.jsonPrimitive.int })
+
+        assertTrue(
+            planCoordinator.updateRuntimeSettings(
+                StudyRuntimeSettings(perAccountConcurrency = 2, requestIntervalMs = 60L),
+            ) is AppResult.Success,
+        )
+        val pacingParams = bridge.cxCalls.last { it.first == "engine.update_pacing" }.second
+        val updatedPacing = json.parseToJsonElement(pacingParams).jsonObject
+        assertEquals(EXPECTED_CHAPTER_CONCURRENCY, updatedPacing["chapter_concurrency"]!!.jsonPrimitive.int)
+        assertEquals(60L, updatedPacing["request_interval_ms"]!!.jsonPrimitive.long)
+        assertEquals(EXPECTED_REQUEST_BURST, updatedPacing["request_burst"]!!.jsonPrimitive.int)
+    }
+
+    @Test
+    fun `concurrent syncCourses and discoverCourse preserve metadata and chapters without clobbering`() = runTest {
+        val discoverStarted = CompletableDeferred<Unit>()
+        val allowDiscoverFinish = CompletableDeferred<Unit>()
+        bridge.cxHandler = { method, _ ->
+            when (method) {
+                "engine.update_pacing" -> CX_MOCK_RESPONSES.getValue("engine.update_pacing")
+                "course.list" ->
+                    """{"schema_version":"v1","ok":true,"data":{"courses":[{""" +
+                        """"course_id":"c_race","class_id":"cl_race","cpi":"cp_race",""" +
+                        """"title":"操作系统","teacher":"陈老师","cover_url":"https://p.chaoxing.com/c.jpg"}]}}"""
+
+                "course.discover" -> {
+                    discoverStarted.complete(Unit)
+                    while (!allowDiscoverFinish.isCompleted) {
+                        Thread.sleep(10L)
+                    }
+                    """{
+                        "schema_version":"v1","ok":true,"data":{
+                            "course":{"course_id":"c_race","class_id":"cl_race","cpi":"cp_race"},
+                            "title":"","teacher":"","platform_modified_at":555555,
+                            "chapters":[{
+                                "chapter_id":"ch_r1","number":"1.1","title":"进程","sort_order":1,
+                                "card_indexes":[0],
+                                "attachments":[{
+                                    "card_index":0,"object_id":"o1","task_point_id":"j1",
+                                    "kind":"video","title":"视频","passed":false
+                                }]
+                            }]
+                        }
+                    }"""
+                }
+
+                else -> CX_EMPTY_OK
+            }
+        }
+
+        val ref = CxCourseRef("c_race", "cl_race", "cp_race")
+        val discoverDeferred = async(Dispatchers.Default) { planCoordinator.discoverCourse("acc-1", ref) }
+        withContext(Dispatchers.Default) { withTimeout(PLAN_WAIT_TIMEOUT_MS) { discoverStarted.await() } }
+
+        assertTrue(planCoordinator.syncCourses("acc-1") is AppResult.Success)
+        allowDiscoverFinish.complete(Unit)
+        assertTrue(discoverDeferred.await() is AppResult.Success)
+
+        val afterDiscover = db.snapshotDao().getCourse("acc-1", "c_race", "cl_race")
+        assertEquals("操作系统", afterDiscover?.title)
+        assertEquals("陈老师", afterDiscover?.teacher)
+        assertEquals("https://p.chaoxing.com/c.jpg", afterDiscover?.coverUrl)
+        assertEquals(1, afterDiscover?.totalTaskPoints)
+
+        assertTrue(planCoordinator.syncCourses("acc-1") is AppResult.Success)
+        val afterSecondSync = db.snapshotDao().getCourse("acc-1", "c_race", "cl_race")
+        assertEquals(1, afterSecondSync?.totalTaskPoints)
+        assertEquals(555555L, afterSecondSync?.platformModifiedAt)
+    }
+
+    @Test
+    fun `ensureInitialPacingSynced retries after transient failure`() = runTest {
+        var pacingAttempts = 0
+        bridge.cxHandler = { method, _ ->
+            when (method) {
+                "engine.update_pacing" -> {
+                    pacingAttempts++
+                    if (pacingAttempts == 1) {
+                        """{"schema_version":"v1","ok":false,""" +
+                            """"error":{"code":"busy","class":"transient","message":"忙"}}"""
+                    } else {
+                        CX_MOCK_RESPONSES.getValue("engine.update_pacing")
+                    }
+                }
+
+                "course.discover" -> CX_VIDEO_DISCOVER_OK
+                else -> CX_EMPTY_OK
+            }
+        }
+
+        val ref = CxCourseRef("c2", "cl2", "cp2")
+        assertTrue(planCoordinator.discoverCourse("acc-1", ref) is AppResult.Success)
+        assertEquals(1, pacingAttempts)
+        assertTrue(planCoordinator.discoverCourse("acc-1", ref) is AppResult.Success)
+        assertEquals(2, pacingAttempts)
+        assertTrue(planCoordinator.discoverCourse("acc-1", ref) is AppResult.Success)
+        assertEquals(2, pacingAttempts)
+    }
+
+    @Test
+    fun `preferencesRepository migrates legacy defaults while preserving custom interval`() = runTest {
+        db.preferenceDao().putAll(
+            listOf(
+                StudyPreferenceEntity("request_interval_ms", "400"),
+                StudyPreferenceEntity(
+                    "secretfont_download_url",
+                    "https://raw.githubusercontent.com/onprs/ByebyeOCS-Chaoxing/" +
+                        "a72835bb7ee2ec660add61f9143b7eb538876397/" +
+                        "internal/secretfont/secretfont_reference.bin.gz",
+                ),
+            ),
+        )
+        val freshPrefs = StudyPreferencesRepository(db.preferenceDao())
+        val migrated = freshPrefs.getCurrentSettings()
+        assertEquals(StudyRuntimeSettings.DEFAULT_REQUEST_INTERVAL_MS, migrated.requestIntervalMs)
+        assertEquals(StudyRuntimeSettings.DEFAULT_SECRETFONT_URL, migrated.secretFontDownloadUrl)
+
+        freshPrefs.updateSettings(migrated.copy(requestIntervalMs = 800L))
+        val customPrefs = StudyPreferencesRepository(db.preferenceDao())
+        assertEquals(800L, customPrefs.getCurrentSettings().requestIntervalMs)
+    }
+
+    @Test
+    fun `preferencesRepository preserves custom legacy v1 interval and url when schema version is absent`() = runTest {
+        val customUrl = "https://mirror.example.com/secretfont_reference.bin.gz"
+        db.preferenceDao().putAll(
+            listOf(
+                StudyPreferenceEntity("request_interval_ms", "750"),
+                StudyPreferenceEntity("secretfont_download_url", customUrl),
+            ),
+        )
+        val freshPrefs = StudyPreferencesRepository(db.preferenceDao())
+        val migrated = freshPrefs.getCurrentSettings()
+        assertEquals(750L, migrated.requestIntervalMs)
+        assertEquals(customUrl, migrated.secretFontDownloadUrl)
+        assertEquals("2", db.preferenceDao().getValue("settings_schema_version"))
+    }
+
     private suspend fun awaitPlanSettled(planId: String) {
         withContext(Dispatchers.Default) {
             withTimeout(PLAN_WAIT_TIMEOUT_MS) {
@@ -521,6 +693,23 @@ class StudyPlanAndWorkCoordinatorTest {
         const val FIXED_NOW_MS = 1_750_000_000_000L
         const val PLAN_WAIT_TIMEOUT_MS = 5_000L
         const val EVENT_END = 4
+        const val EXPECTED_CHAPTER_CONCURRENCY = 12
+        const val EXPECTED_INTERVAL_MS = 40L
+        const val EXPECTED_REQUEST_BURST = 4
+        const val CX_DISCOVER_WITH_CARD_INDEXES_AND_EMPTY_CHAPTER = """{
+            "schema_version":"v1","ok":true,"data":{
+                "course":{"course_id":"c_v2","class_id":"cl_v2","cpi":"cp_v2"},
+                "title":"数据结构","teacher":"王老师","platform_modified_at":777777,
+                "chapters":[
+                    {"chapter_id":"ch_cards","number":"1.1","title":"链表","sort_order":1,
+                     "card_indexes":[0,2],"attachments":[
+                         {"card_index":0,"object_id":"v1","task_point_id":"job1","kind":"video","title":"视频","passed":false}
+                     ]},
+                    {"chapter_id":"ch_empty","number":"1.2","title":"导读","sort_order":2,
+                     "card_indexes":[],"attachments":[]}
+                ]
+            }
+        }"""
         const val CX_EMPTY_OK = """{"schema_version":"v1","ok":true,"data":{}}"""
         const val CX_EXPIRED_ERROR =
             """{"schema_version":"v1","ok":false,"error":""" +

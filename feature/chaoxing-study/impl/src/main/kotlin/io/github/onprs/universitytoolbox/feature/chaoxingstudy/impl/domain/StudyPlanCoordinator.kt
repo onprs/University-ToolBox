@@ -21,7 +21,6 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.S
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyTaskStatus
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
-import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -89,9 +88,13 @@ class StudyPlanCoordinator @Inject constructor(
     private val accountGates = ConcurrentHashMap<String, DynamicConcurrencyGate>()
     private val globalGate = DynamicConcurrencyGate(StudyRuntimeSettings.DEFAULT_GLOBAL_CONCURRENCY)
     private val tikuGate = DynamicConcurrencyGate(StudyRuntimeSettings.DEFAULT_TIKU_CONCURRENCY)
-    private val pacingInitialized = AtomicBoolean(false)
+    private val pacingMutex = Mutex()
+    private val snapshotWriteMutex = Mutex()
     private val statusMutex = Mutex()
     private val statusEpoch = AtomicLong(0L)
+
+    @Volatile
+    private var pacingInitialized: Boolean = false
 
     @Volatile
     private var currentPerAccountConcurrency: Int = StudyRuntimeSettings.DEFAULT_PER_ACCOUNT_CONCURRENCY
@@ -123,6 +126,9 @@ class StudyPlanCoordinator @Inject constructor(
     fun observeCourseSnapshot(accountId: String, courseId: String, clazzId: String): Flow<StudyCourseSnapshotEntity?> =
         storage.snapshotDao.observeCourse(accountId, courseId, clazzId)
 
+    suspend fun getCourseSnapshot(accountId: String, courseId: String, clazzId: String): StudyCourseSnapshotEntity? =
+        storage.snapshotDao.getCourse(accountId, courseId, clazzId)
+
     /** 进程启动或进入工作台时，将异常中断残留的 RUNNING/VERIFYING 任务归位为 PAUSED（严禁触碰 SUBMISSION_UNKNOWN）。 */
     suspend fun recoverInterruptedTasks() {
         if (activeJobs.isNotEmpty()) return
@@ -151,37 +157,40 @@ class StudyPlanCoordinator @Inject constructor(
         if (res is AppResult.Failure) return res
         val data = (res as AppResult.Success).data
         val nowMs = storage.timeProvider.currentTimeMillis()
-        val merged = data.courses.map { course ->
-            val existing = storage.snapshotDao.getCourse(accountId, course.courseId, course.classId)
-            StudyCourseSnapshotEntity(
-                accountId = accountId,
-                courseId = course.courseId,
-                clazzId = course.classId,
-                cpi = course.cpi,
-                title = course.title.ifBlank { existing?.title.orEmpty() },
-                teacher = course.teacher.ifBlank { existing?.teacher.orEmpty() },
-                coverUrl = course.coverUrl.ifBlank { existing?.coverUrl.orEmpty() },
-                platformState = course.platformState.ifBlank { "active" },
-                platformModifiedAt = existing?.platformModifiedAt ?: 0L,
-                chaptersJson = existing?.chaptersJson ?: "[]",
-                totalTaskPoints = existing?.totalTaskPoints ?: 0,
-                passedTaskPoints = existing?.passedTaskPoints ?: 0,
-                syncedAtMs = nowMs,
-            )
+        snapshotWriteMutex.withLock {
+            val merged = data.courses.map { course ->
+                val existing = storage.snapshotDao.getCourse(accountId, course.courseId, course.classId)
+                StudyCourseSnapshotEntity(
+                    accountId = accountId,
+                    courseId = course.courseId,
+                    clazzId = course.classId,
+                    cpi = course.cpi,
+                    title = course.title.ifBlank { existing?.title.orEmpty() },
+                    teacher = course.teacher.ifBlank { existing?.teacher.orEmpty() },
+                    coverUrl = course.coverUrl.ifBlank { existing?.coverUrl.orEmpty() },
+                    platformState = course.platformState.ifBlank { "active" },
+                    platformModifiedAt = existing?.platformModifiedAt ?: 0L,
+                    chaptersJson = existing?.chaptersJson ?: "[]",
+                    totalTaskPoints = existing?.totalTaskPoints ?: 0,
+                    passedTaskPoints = existing?.passedTaskPoints ?: 0,
+                    syncedAtMs = nowMs,
+                )
+            }
+            storage.snapshotDao.upsertAll(merged)
         }
-        storage.snapshotDao.upsertAll(merged)
         return AppResult.Success(data.courses)
     }
 
     /** 发现课程多级章节树与任务点进度（自动利用本地已有结构指纹跳过重复页码枚举）。 */
     suspend fun discoverCourse(accountId: String, courseRef: CxCourseRef): AppResult<CxCourseSnapshot> {
         accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
+        ensureInitialPacingSynced()
         val existing = storage.snapshotDao.getCourse(accountId, courseRef.courseId, courseRef.classId)
-        val hint = existing?.let(::buildStructureHint)
+        val hint = existing?.let { buildCourseStructureHint(it, mediaRunner::decodeChapters) }
         val res = mediaRunner.discoverCourseSnapshot(accountId, courseRef, hint)
         if (res is AppResult.Failure) return res
         val snap = (res as AppResult.Success).data
-        persistCourseSnapshot(accountId, courseRef, existing, snap)
+        persistCourseSnapshot(accountId, courseRef, snap)
         return AppResult.Success(snap)
     }
 
@@ -199,7 +208,7 @@ class StudyPlanCoordinator @Inject constructor(
             ?: return AppResult.Failure(DomainError.NotFound("请先同步课程章节目录"))
         val planId = "plan_${UUID.randomUUID()}"
         val nowMs = storage.timeProvider.currentTimeMillis()
-        val tasks = buildTasksFromChapters(
+        val tasks = buildStudyTasksFromChapters(
             planId = planId,
             accountId = accountId,
             courseRef = courseRef,
@@ -356,17 +365,14 @@ class StudyPlanCoordinator @Inject constructor(
         return res
     }
 
-    suspend fun updateRuntimeSettings(settings: StudyRuntimeSettings): AppResult<Unit> {
+    suspend fun updateRuntimeSettings(settings: StudyRuntimeSettings): AppResult<Unit> = pacingMutex.withLock {
         storage.preferencesRepository.updateSettings(settings)
         syncGateLimits(settings)
-        pacingInitialized.set(true)
-        return mediaRunner.updatePacing(
-            CxPacingConfig(
-                chapterConcurrency = settings.perAccountConcurrency,
-                requestIntervalMs = settings.requestIntervalMs,
-                requestIntervalFloorMs = (settings.requestIntervalMs / 2L).coerceAtLeast(MIN_FLOOR_INTERVAL_MS),
-            ),
-        )
+        val res = mediaRunner.updatePacing(buildChaoxingPacingConfig(settings))
+        if (res is AppResult.Success) {
+            pacingInitialized = true
+        }
+        res
     }
 
     fun decodeChapters(chaptersJson: String): List<CxChapter> = mediaRunner.decodeChapters(chaptersJson)
@@ -549,46 +555,46 @@ class StudyPlanCoordinator @Inject constructor(
         else -> fallback
     }
 
-    private suspend fun persistCourseSnapshot(
-        accountId: String,
-        courseRef: CxCourseRef,
-        existing: StudyCourseSnapshotEntity?,
-        snap: CxCourseSnapshot,
-    ) {
+    private suspend fun persistCourseSnapshot(accountId: String, courseRef: CxCourseRef, snap: CxCourseSnapshot) {
         val allPoints = snap.chapters
             .filterNot { it.isGroup || it.closed }
             .flatMap { it.attachments }
             .filter { it.taskPointId.isNotBlank() }
-        storage.snapshotDao.upsert(
-            StudyCourseSnapshotEntity(
-                accountId = accountId,
-                courseId = courseRef.courseId,
-                clazzId = courseRef.classId,
-                cpi = courseRef.cpi,
-                title = snap.title.ifBlank { existing?.title.orEmpty() },
-                teacher = snap.teacher.ifBlank { existing?.teacher.orEmpty() },
-                coverUrl = existing?.coverUrl.orEmpty(),
-                platformState = existing?.platformState ?: "active",
-                platformModifiedAt = snap.platformModifiedAt,
-                chaptersJson = mediaRunner.encodeChapters(snap.chapters),
-                totalTaskPoints = allPoints.size,
-                passedTaskPoints = allPoints.count { it.passed },
-                syncedAtMs = storage.timeProvider.currentTimeMillis(),
-            ),
-        )
+        val encodedChapters = mediaRunner.encodeChapters(snap.chapters)
+        val nowMs = storage.timeProvider.currentTimeMillis()
+        snapshotWriteMutex.withLock {
+            val latest = storage.snapshotDao.getCourse(accountId, courseRef.courseId, courseRef.classId)
+            storage.snapshotDao.upsert(
+                StudyCourseSnapshotEntity(
+                    accountId = accountId,
+                    courseId = courseRef.courseId,
+                    clazzId = courseRef.classId,
+                    cpi = courseRef.cpi.ifBlank { latest?.cpi.orEmpty() },
+                    title = snap.title.ifBlank { latest?.title.orEmpty() },
+                    teacher = snap.teacher.ifBlank { latest?.teacher.orEmpty() },
+                    coverUrl = latest?.coverUrl.orEmpty(),
+                    platformState = latest?.platformState ?: "active",
+                    platformModifiedAt = snap.platformModifiedAt,
+                    chaptersJson = encodedChapters,
+                    totalTaskPoints = allPoints.size,
+                    passedTaskPoints = allPoints.count { it.passed },
+                    syncedAtMs = nowMs,
+                ),
+            )
+        }
     }
 
     private suspend fun ensureInitialPacingSynced() {
-        if (!pacingInitialized.compareAndSet(false, true)) return
-        val settings = storage.preferencesRepository.getCurrentSettings()
-        syncGateLimits(settings)
-        mediaRunner.updatePacing(
-            CxPacingConfig(
-                chapterConcurrency = settings.perAccountConcurrency,
-                requestIntervalMs = settings.requestIntervalMs,
-                requestIntervalFloorMs = (settings.requestIntervalMs / 2L).coerceAtLeast(MIN_FLOOR_INTERVAL_MS),
-            ),
-        )
+        if (pacingInitialized) return
+        pacingMutex.withLock {
+            if (pacingInitialized) return
+            val settings = storage.preferencesRepository.getCurrentSettings()
+            syncGateLimits(settings)
+            val res = mediaRunner.updatePacing(buildChaoxingPacingConfig(settings))
+            if (res is AppResult.Success) {
+                pacingInitialized = true
+            }
+        }
     }
 
     private fun syncGateLimits(settings: StudyRuntimeSettings) {
@@ -618,66 +624,6 @@ class StudyPlanCoordinator @Inject constructor(
 
     private fun isPlanGenerationActive(planId: String, generation: Long): Boolean =
         planGenerations[planId]?.get() == generation
-
-    private fun buildStructureHint(snapshot: StudyCourseSnapshotEntity): CxCourseStructureHint? {
-        if (snapshot.platformModifiedAt <= 0L) return null
-        val indexes = LinkedHashMap<String, List<Int>>()
-        decodeChapters(snapshot.chaptersJson)
-            .filterNot { it.isGroup || it.closed || it.chapterId.isBlank() }
-            .forEach { chapter ->
-                val cards = chapter.attachments.map { it.cardIndex }.distinct().sorted()
-                if (cards.isNotEmpty()) indexes[chapter.chapterId] = cards
-            }
-        return if (indexes.isEmpty()) null else CxCourseStructureHint(snapshot.platformModifiedAt, indexes)
-    }
-
-    private fun buildTasksFromChapters(
-        planId: String,
-        accountId: String,
-        courseRef: CxCourseRef,
-        chapters: List<CxChapter>,
-        selectedChapterIds: Set<String>,
-        enabledKinds: Set<String>,
-        nowMs: Long,
-    ): List<StudyTaskEntity> {
-        val list = ArrayList<StudyTaskEntity>()
-        var order = 0
-        chapters
-            .filterNot { it.isGroup || it.closed }
-            .filter { selectedChapterIds.isEmpty() || it.chapterId in selectedChapterIds }
-            .forEach { chapter ->
-                chapter.attachments
-                    .filter { isEligibleAttachment(it, enabledKinds) }
-                    .forEach { att ->
-                        list.add(
-                            StudyTaskEntity(
-                                taskId = "task_${UUID.randomUUID()}",
-                                planId = planId,
-                                accountId = accountId,
-                                courseId = courseRef.courseId,
-                                clazzId = courseRef.classId,
-                                cpi = courseRef.cpi,
-                                chapterId = chapter.chapterId,
-                                chapterTitle = chapter.title.ifBlank { chapter.number },
-                                cardIndex = att.cardIndex,
-                                objectId = att.objectId,
-                                jobId = att.taskPointId,
-                                kind = att.kind,
-                                title = att.title.ifBlank { "${chapter.title} (${att.kind})" },
-                                status = StudyTaskStatus.PENDING,
-                                durationSec = att.durationSeconds.toInt().coerceAtLeast(0),
-                                playedSec = att.playedSeconds.toInt().coerceAtLeast(0),
-                                sortOrder = order++,
-                                updatedAtMs = nowMs,
-                            ),
-                        )
-                    }
-            }
-        return list
-    }
-
-    private fun isEligibleAttachment(att: CxAttachment, enabledKinds: Set<String>): Boolean =
-        att.taskPointId.isNotBlank() && !att.passed && att.kind in enabledKinds && att.kind in SUPPORTED_KINDS
 
     private fun updateServiceActiveTask(courseTitle: String, taskTitle: String) {
         mutableServiceStatus.update { current ->
@@ -744,7 +690,101 @@ class StudyPlanCoordinator @Inject constructor(
             StudyTaskStatus.SUBMISSION_UNKNOWN,
             StudyTaskStatus.FAILED,
         )
-        private const val MIN_FLOOR_INTERVAL_MS = 100L
         private const val STOP_JOIN_TIMEOUT_MS = 2_000L
     }
 }
+
+private const val MIN_FLOOR_INTERVAL_MS = 10L
+private const val FLOOR_INTERVAL_DIVISOR = 3L
+private const val MAX_CHAPTER_CARDS = 32
+
+private fun buildChaoxingPacingConfig(settings: StudyRuntimeSettings): CxPacingConfig {
+    val intervalMs = settings.requestIntervalMs.coerceAtLeast(1L)
+    val floorMs = (intervalMs / FLOOR_INTERVAL_DIVISOR)
+        .coerceAtLeast(MIN_FLOOR_INTERVAL_MS)
+        .coerceAtMost(intervalMs)
+    return CxPacingConfig(
+        chapterConcurrency = CxPacingConfig.DEFAULT_CHAPTER_CONCURRENCY,
+        requestIntervalMs = intervalMs,
+        requestIntervalFloorMs = floorMs,
+        requestBurst = CxPacingConfig.DEFAULT_REQUEST_BURST,
+    )
+}
+
+private fun buildCourseStructureHint(
+    snapshot: StudyCourseSnapshotEntity,
+    decodeChapters: (String) -> List<CxChapter>,
+): CxCourseStructureHint? {
+    if (snapshot.platformModifiedAt <= 0L) return null
+    val indexes = LinkedHashMap<String, List<Int>>()
+    decodeChapters(snapshot.chaptersJson)
+        .filterNot { it.isGroup || it.closed || it.chapterId.isBlank() }
+        .forEach { chapter ->
+            val validCardIndexes = chapter.cardIndexes
+                .filter { it in 0 until MAX_CHAPTER_CARDS }
+                .distinct()
+                .sorted()
+            indexes[chapter.chapterId] = when {
+                validCardIndexes.isNotEmpty() -> validCardIndexes
+                chapter.attachments.isEmpty() -> emptyList()
+                else ->
+                    chapter.attachments
+                        .map { it.cardIndex }
+                        .filter { it in 0 until MAX_CHAPTER_CARDS }
+                        .distinct()
+                        .sorted()
+            }
+        }
+    return if (indexes.isEmpty()) null else CxCourseStructureHint(snapshot.platformModifiedAt, indexes)
+}
+
+private fun buildStudyTasksFromChapters(
+    planId: String,
+    accountId: String,
+    courseRef: CxCourseRef,
+    chapters: List<CxChapter>,
+    selectedChapterIds: Set<String>,
+    enabledKinds: Set<String>,
+    nowMs: Long,
+): List<StudyTaskEntity> {
+    val list = ArrayList<StudyTaskEntity>()
+    var order = 0
+    chapters
+        .filterNot { it.isGroup || it.closed }
+        .filter { selectedChapterIds.isEmpty() || it.chapterId in selectedChapterIds }
+        .forEach { chapter ->
+            chapter.attachments
+                .filter { isEligibleStudyAttachment(it, enabledKinds) }
+                .forEach { att ->
+                    list.add(
+                        StudyTaskEntity(
+                            taskId = "task_${UUID.randomUUID()}",
+                            planId = planId,
+                            accountId = accountId,
+                            courseId = courseRef.courseId,
+                            clazzId = courseRef.classId,
+                            cpi = courseRef.cpi,
+                            chapterId = chapter.chapterId,
+                            chapterTitle = chapter.title.ifBlank { chapter.number },
+                            cardIndex = att.cardIndex,
+                            objectId = att.objectId,
+                            jobId = att.taskPointId,
+                            kind = att.kind,
+                            title = att.title.ifBlank { "${chapter.title} (${att.kind})" },
+                            status = StudyTaskStatus.PENDING,
+                            durationSec = att.durationSeconds.toInt().coerceAtLeast(0),
+                            playedSec = att.playedSeconds.toInt().coerceAtLeast(0),
+                            sortOrder = order++,
+                            updatedAtMs = nowMs,
+                        ),
+                    )
+                }
+        }
+    return list
+}
+
+private fun isEligibleStudyAttachment(att: CxAttachment, enabledKinds: Set<String>): Boolean =
+    att.taskPointId.isNotBlank() &&
+        !att.passed &&
+        att.kind in enabledKinds &&
+        att.kind in StudyPlanCoordinator.SUPPORTED_KINDS

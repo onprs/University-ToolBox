@@ -337,34 +337,40 @@ class TikuRepository @Inject constructor(
     }
 
     private fun buildEndpointPolicy(allowedLoopback: Set<String>, allowedPrivate: Set<String>): TikuEndpointPolicy =
-        object : TikuEndpointPolicy {
-            override fun isTargetAllowed(url: HttpUrl): Boolean {
-                val host = url.host.lowercase()
-                val hostKey = "$host:${url.port}"
-                return when {
-                    OkHttpHostTransport.isAlwaysBlockedLiteral(host) -> false
-                    OkHttpHostTransport.isLoopbackLiteral(host) ->
-                        hostKey in allowedLoopback &&
-                            (url.isHttps || OkHttpHostTransport.isCleartextLoopbackLiteral(host))
-                    OkHttpHostTransport.isPrivateLiteral(host) -> url.isHttps && hostKey in allowedPrivate
-                    else -> url.isHttps
-                }
-            }
+        AllowlistTikuEndpointPolicy(
+            allowedLoopback = allowedLoopback.toSet(),
+            allowedPrivate = allowedPrivate.toSet(),
+        )
 
-            override fun isResolvedAddressAllowed(url: HttpUrl, address: InetAddress): Boolean {
-                val hostKey = "${url.host.lowercase()}:${url.port}"
-                return when {
-                    OkHttpHostTransport.isAlwaysBlockedAddress(address) -> false
-                    OkHttpHostTransport.isFakeIpAddress(address) -> url.isHttps
-                    address.isLoopbackAddress ->
-                        OkHttpHostTransport.isLoopbackLiteral(url.host) &&
-                            hostKey in allowedLoopback &&
-                            isTargetAllowed(url)
-                    OkHttpHostTransport.isPrivateNonFakeIpAddress(address) -> url.isHttps && hostKey in allowedPrivate
-                    else -> url.isHttps
-                }
+    private data class AllowlistTikuEndpointPolicy(val allowedLoopback: Set<String>, val allowedPrivate: Set<String>) :
+        TikuEndpointPolicy {
+        override fun isTargetAllowed(url: HttpUrl): Boolean {
+            val host = url.host.lowercase()
+            val hostKey = "$host:${url.port}"
+            return when {
+                OkHttpHostTransport.isAlwaysBlockedLiteral(host) -> false
+                OkHttpHostTransport.isLoopbackLiteral(host) ->
+                    hostKey in allowedLoopback &&
+                        (url.isHttps || OkHttpHostTransport.isCleartextLoopbackLiteral(host))
+                OkHttpHostTransport.isPrivateLiteral(host) -> url.isHttps && hostKey in allowedPrivate
+                else -> url.isHttps
             }
         }
+
+        override fun isResolvedAddressAllowed(url: HttpUrl, address: InetAddress): Boolean {
+            val hostKey = "${url.host.lowercase()}:${url.port}"
+            return when {
+                OkHttpHostTransport.isAlwaysBlockedAddress(address) -> false
+                OkHttpHostTransport.isFakeIpAddress(address) -> url.isHttps
+                address.isLoopbackAddress ->
+                    OkHttpHostTransport.isLoopbackLiteral(url.host) &&
+                        hostKey in allowedLoopback &&
+                        isTargetAllowed(url)
+                OkHttpHostTransport.isPrivateNonFakeIpAddress(address) -> url.isHttps && hostKey in allowedPrivate
+                else -> url.isHttps
+            }
+        }
+    }
 
     private suspend fun executeUpstreamSolve(
         meta: TikuSolveAttemptMeta,

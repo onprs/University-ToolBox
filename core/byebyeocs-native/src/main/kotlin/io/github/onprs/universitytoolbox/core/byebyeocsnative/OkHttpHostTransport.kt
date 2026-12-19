@@ -100,6 +100,19 @@ class OkHttpHostTransport internal constructor(
         .cookieJar(CookieJar.NO_COOKIES)
         .build()
 
+    private val chaoxingGuardedDns: Dns = Dns { hostname ->
+        val resolved = dnsDelegate.lookup(hostname)
+        val blocked = resolved.firstOrNull { addr -> !isChaoxingResolvedIpAllowed(addr) }
+        if (blocked != null) {
+            throw UnknownHostException("目标域名解析到受限地址，已阻断访问")
+        }
+        resolved
+    }
+
+    private val chaoxingBaseClient: OkHttpClient = baseClient.newBuilder()
+        .dns(chaoxingGuardedDns)
+        .build()
+
     private val tikuPolicyRef = AtomicReference<TikuEndpointPolicy>(DefaultTikuEndpointPolicy)
     private val inFlightCalls = ConcurrentHashMap<String, Call>()
     private val earlyCancelledHops = ConcurrentHashMap.newKeySet<String>()
@@ -123,16 +136,12 @@ class OkHttpHostTransport internal constructor(
         val wireReq = json.decodeFromString<HostWireRequest>(requestJson.toString(Charsets.UTF_8))
         val parsedUrl = wireReq.url.toHttpUrlOrNull()
             ?: throw IOException("无效的上游请求地址")
+        val tikuPolicy = tikuPolicyRef.get()
 
-        enforceChannelSecurity(channel, parsedUrl)
+        enforceChannelSecurity(channel, parsedUrl, tikuPolicy)
         val request = buildOkHttpRequest(wireReq, parsedUrl)
         val timeoutMs = wireReq.timeoutMs.takeIf { it > 0L } ?: DEFAULT_TIMEOUT_MS
-        val callClient = baseClient.newBuilder()
-            .dns(createGuardedDns(channel, parsedUrl))
-            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
-            .build()
+        val callClient = buildCallClient(channel, parsedUrl, timeoutMs, tikuPolicy)
 
         val call = callClient.newCall(request)
         val trackKey = hopId.takeIf { it.isNotBlank() }
@@ -173,26 +182,76 @@ class OkHttpHostTransport internal constructor(
         return json.encodeToString(wireResp).toByteArray(Charsets.UTF_8)
     }
 
-    private fun createGuardedDns(channel: String, targetUrl: HttpUrl): Dns = Dns { hostname ->
-        val resolved = dnsDelegate.lookup(hostname)
-        val blocked = resolved.firstOrNull { addr -> !isResolvedIpAllowed(channel, targetUrl, addr) }
-        if (blocked != null) {
-            throw UnknownHostException("目标域名解析到受限地址，已阻断访问")
+    private fun buildCallClient(
+        channel: String,
+        targetUrl: HttpUrl,
+        timeoutMs: Long,
+        tikuPolicy: TikuEndpointPolicy,
+    ): OkHttpClient {
+        val builder = when (channel) {
+            CHANNEL_CHAOXING -> chaoxingBaseClient.newBuilder()
+            CHANNEL_TIKU -> baseClient.newBuilder().dns(
+                TikuGuardedDns(
+                    dnsDelegate = dnsDelegate,
+                    policy = tikuPolicy,
+                    originUrl = targetUrl.originOnly(),
+                ),
+            )
+            else -> baseClient.newBuilder().dns(
+                Dns { throw UnknownHostException("未知的宿主传输通道，已阻断访问") },
+            )
         }
-        resolved
+        return builder
+            .callTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .readTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .writeTimeout(timeoutMs, TimeUnit.MILLISECONDS)
+            .build()
     }
 
-    private fun isResolvedIpAllowed(channel: String, url: HttpUrl, address: InetAddress): Boolean {
+    private fun isChaoxingResolvedIpAllowed(address: InetAddress): Boolean {
         if (isAlwaysBlockedAddress(address)) return false
-        return when (channel) {
-            CHANNEL_CHAOXING -> isFakeIpAddress(address) ||
-                (!address.isLoopbackAddress && !isPrivateNonFakeIpAddress(address))
-            CHANNEL_TIKU -> tikuPolicyRef.get().isResolvedAddressAllowed(url, address)
-            else -> false
+        return isFakeIpAddress(address) || (!address.isLoopbackAddress && !isPrivateNonFakeIpAddress(address))
+    }
+
+    private fun HttpUrl.originOnly(): HttpUrl = newBuilder()
+        .encodedPath("/")
+        .query(null)
+        .fragment(null)
+        .build()
+
+    /**
+     * 按 `(dnsDelegate, policy, originUrl)` 判定值相等，使 OkHttp 连接池在同源同策略下可安全复用连接。
+     */
+    private class TikuGuardedDns(
+        private val dnsDelegate: Dns,
+        private val policy: TikuEndpointPolicy,
+        private val originUrl: HttpUrl,
+    ) : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val resolved = dnsDelegate.lookup(hostname)
+            val blocked = resolved.firstOrNull { addr ->
+                isAlwaysBlockedAddress(addr) || !policy.isResolvedAddressAllowed(originUrl, addr)
+            }
+            if (blocked != null) {
+                throw UnknownHostException("目标域名解析到受限地址，已阻断访问")
+            }
+            return resolved
+        }
+
+        override fun equals(other: Any?): Boolean = other is TikuGuardedDns &&
+            dnsDelegate == other.dnsDelegate &&
+            policy == other.policy &&
+            originUrl == other.originUrl
+
+        override fun hashCode(): Int {
+            var result = dnsDelegate.hashCode()
+            result = HASH_PRIME * result + policy.hashCode()
+            result = HASH_PRIME * result + originUrl.hashCode()
+            return result
         }
     }
 
-    private fun enforceChannelSecurity(channel: String, url: HttpUrl) {
+    private fun enforceChannelSecurity(channel: String, url: HttpUrl, tikuPolicy: TikuEndpointPolicy) {
         val host = url.host.lowercase()
         val rejectionReason: String? = when {
             isAlwaysBlockedLiteral(host) -> "已拦截受保护的本地/未指定或链路本地地址"
@@ -200,7 +259,7 @@ class OkHttpHostTransport internal constructor(
             channel == CHANNEL_CHAOXING && (isLoopbackLiteral(host) || isPrivateLiteral(host)) ->
                 "学习通通道拒绝回环或私网地址"
             channel == CHANNEL_CHAOXING -> null
-            channel == CHANNEL_TIKU && !tikuPolicyRef.get().isTargetAllowed(url) ->
+            channel == CHANNEL_TIKU && !tikuPolicy.isTargetAllowed(url) ->
                 "当前题库端点地址不符合安全策略（非 HTTPS 仅允许已授权的本机回环服务，局域网私网需使用 HTTPS）"
             channel == CHANNEL_TIKU -> null
             else -> "未知的宿主传输通道: $channel"
@@ -271,6 +330,7 @@ class OkHttpHostTransport internal constructor(
         private const val MAX_TIKU_RESPONSE_BYTES = 8L * 1024L * 1024L
         private const val IO_BUFFER_SIZE = 16 * 1024
         private const val MAX_EARLY_CANCEL_CACHE = 256
+        private const val HASH_PRIME = 31
 
         private const val IPV4_BYTE_LEN = 4
         private const val IPV6_BYTE_LEN = 16

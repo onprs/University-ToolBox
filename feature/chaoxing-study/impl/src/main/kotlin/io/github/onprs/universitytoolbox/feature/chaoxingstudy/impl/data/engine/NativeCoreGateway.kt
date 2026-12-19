@@ -230,9 +230,10 @@ class NativeCoreGateway @Inject constructor(
             put(
                 "pacing",
                 buildJsonObject {
-                    put("chapter_concurrency", DEFAULT_CHAPTER_CONCURRENCY)
-                    put("request_interval_ms", DEFAULT_REQUEST_INTERVAL_MS)
-                    put("request_interval_floor_ms", DEFAULT_REQUEST_INTERVAL_FLOOR_MS)
+                    put("chapter_concurrency", CxPacingConfig.DEFAULT_CHAPTER_CONCURRENCY)
+                    put("request_interval_ms", CxPacingConfig.DEFAULT_REQUEST_INTERVAL_MS)
+                    put("request_interval_floor_ms", CxPacingConfig.DEFAULT_REQUEST_INTERVAL_FLOOR_MS)
+                    put("request_burst", CxPacingConfig.DEFAULT_REQUEST_BURST)
                 },
             )
             put(
@@ -322,9 +323,6 @@ class NativeCoreGateway @Inject constructor(
     }
 
     companion object {
-        private const val DEFAULT_CHAPTER_CONCURRENCY = 2
-        private const val DEFAULT_REQUEST_INTERVAL_MS = 400L
-        private const val DEFAULT_REQUEST_INTERVAL_FLOOR_MS = 150L
         private const val DEFAULT_EXECUTION_CONCURRENCY = 8
         private const val DEFAULT_TIKU_CONCURRENCY = 4
         const val DEFAULT_TIKU_TIMEOUT_MS = 90_000L

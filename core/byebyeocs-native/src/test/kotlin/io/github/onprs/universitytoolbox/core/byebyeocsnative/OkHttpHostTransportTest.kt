@@ -5,6 +5,7 @@ import java.net.InetAddress
 import java.util.Base64
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicReference
 import kotlinx.serialization.json.Json
 import mockwebserver3.MockResponse
@@ -196,6 +197,57 @@ class OkHttpHostTransportTest {
         val wireResp = json.decodeFromString<HostWireResponse>(rawResp.toString(Charsets.UTF_8))
         val bodyBytes = Base64.getDecoder().decode(wireResp.body)
         assertEquals(9, bodyBytes.size)
+    }
+
+    @Test
+    fun `same origin requests reuse pooled connection without repeating dns lookups`() {
+        val dnsLookups = AtomicInteger(0)
+        val countingDns = Dns { host ->
+            dnsLookups.incrementAndGet()
+            Dns.SYSTEM.lookup(host)
+        }
+        val pooledTransport = OkHttpHostTransport(OkHttpClient(), json, countingDns)
+        pooledTransport.setTikuEndpointPolicy(AllowAllPolicy)
+        server.enqueue(MockResponse.Builder().code(200).body("first").build())
+        server.enqueue(MockResponse.Builder().code(200).body("second").build())
+
+        for (i in 1..2) {
+            val req = HostWireRequest(
+                method = "GET",
+                url = server.url("/reuse/$i").toString(),
+                timeoutMs = 5_000L,
+            )
+            val rawResp = pooledTransport.execute(
+                channel = OkHttpHostTransport.CHANNEL_TIKU,
+                hopId = "hop-reuse-$i",
+                requestJson = json.encodeToString(HostWireRequest.serializer(), req).toByteArray(Charsets.UTF_8),
+            )
+            val resp = json.decodeFromString<HostWireResponse>(rawResp.toString(Charsets.UTF_8))
+            assertEquals(200, resp.statusCode)
+        }
+        assertEquals(1, dnsLookups.get())
+
+        // 切换策略实例后值不再相等，新连接必须重新执行 DNS 校验而非复用旧连接
+        pooledTransport.setTikuEndpointPolicy(TaggedAllowAllPolicy("v2"))
+        server.enqueue(MockResponse.Builder().code(200).body("third").build())
+        val req3 = HostWireRequest(
+            method = "GET",
+            url = server.url("/reuse/3").toString(),
+            timeoutMs = 5_000L,
+        )
+        val rawResp3 = pooledTransport.execute(
+            channel = OkHttpHostTransport.CHANNEL_TIKU,
+            hopId = "hop-reuse-3",
+            requestJson = json.encodeToString(HostWireRequest.serializer(), req3).toByteArray(Charsets.UTF_8),
+        )
+        assertEquals(200, json.decodeFromString<HostWireResponse>(rawResp3.toString(Charsets.UTF_8)).statusCode)
+        assertEquals(2, dnsLookups.get())
+    }
+
+    private data class TaggedAllowAllPolicy(val tag: String) : TikuEndpointPolicy {
+        override fun isTargetAllowed(url: HttpUrl): Boolean = true
+
+        override fun isResolvedAddressAllowed(url: HttpUrl, address: InetAddress): Boolean = true
     }
 
     private object AllowAllPolicy : TikuEndpointPolicy {

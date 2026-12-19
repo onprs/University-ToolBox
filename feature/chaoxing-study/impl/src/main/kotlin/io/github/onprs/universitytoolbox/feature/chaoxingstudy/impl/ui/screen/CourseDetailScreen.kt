@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
 import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -39,6 +41,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onprs.universitytoolbox.core.designsystem.component.ToolboxLinearProgressBar
 import io.github.onprs.universitytoolbox.core.designsystem.component.ToolboxStatusBadge
@@ -119,7 +122,7 @@ fun CourseDetailScreen(viewModel: CourseDetailViewModel, onPlanCreated: (String)
 }
 
 @Composable
-private fun CourseDetailBody(
+internal fun CourseDetailBody(
     state: CourseDetailUiState,
     modifier: Modifier,
     onDiscover: () -> Unit,
@@ -133,14 +136,12 @@ private fun CourseDetailBody(
         if (state.isDiscovering) {
             ToolboxLinearProgressBar(modifier = Modifier.padding(horizontal = ToolboxSpacing.medium))
         }
-        if (state.chapters.isEmpty() && !state.isDiscovering) {
-            EmptyStateView(
-                title = stringResource(R.string.chaoxing_study_course_empty_title),
-                description = stringResource(R.string.chaoxing_study_course_empty_desc),
-                icon = Icons.Outlined.AutoStories,
-                actionLabel = stringResource(R.string.chaoxing_study_course_discover),
-                onAction = onDiscover,
-            )
+        if (state.chapters.isEmpty() && (state.isDiscovering || state.isInitializing)) {
+            CourseDetailDiscoveringState()
+            return
+        }
+        if (state.chapters.isEmpty()) {
+            CourseDetailEmptyState(state = state, onDiscover = onDiscover)
             return
         }
         LazyColumn(
@@ -170,6 +171,47 @@ private fun CourseDetailBody(
             }
         }
     }
+}
+
+@Composable
+private fun CourseDetailDiscoveringState() {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .padding(ToolboxSpacing.large),
+        verticalArrangement = Arrangement.Center,
+        horizontalAlignment = Alignment.CenterHorizontally,
+    ) {
+        CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+        Text(
+            text = stringResource(R.string.chaoxing_study_course_discovering),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            modifier = Modifier.padding(top = ToolboxSpacing.medium),
+        )
+    }
+}
+
+@Composable
+private fun CourseDetailEmptyState(state: CourseDetailUiState, onDiscover: () -> Unit) {
+    val errorDetail = state.discoverError?.takeIf { it.isNotBlank() }
+    val title = when {
+        errorDetail != null -> stringResource(R.string.chaoxing_study_course_discover_failed_title)
+        state.hasSyncedChapters -> stringResource(R.string.chaoxing_study_course_no_chapters_title)
+        else -> stringResource(R.string.chaoxing_study_course_empty_title)
+    }
+    val description = when {
+        errorDetail != null -> errorDetail
+        state.hasSyncedChapters -> stringResource(R.string.chaoxing_study_course_no_chapters_desc)
+        else -> stringResource(R.string.chaoxing_study_course_empty_desc)
+    }
+    EmptyStateView(
+        title = title,
+        description = description,
+        icon = Icons.Outlined.AutoStories,
+        actionLabel = stringResource(R.string.chaoxing_study_course_discover),
+        onAction = onDiscover,
+    )
 }
 
 @Composable
@@ -246,7 +288,7 @@ private fun ChapterItemCard(chapter: CxChapter, isSelected: Boolean, onToggle: (
     }
     val points = chapter.attachments.filter { it.taskPointId.isNotBlank() }
     val passed = points.count { it.passed }
-    ElevatedCard(onClick = onToggle, modifier = Modifier.fillMaxWidth()) {
+    ElevatedCard(onClick = onToggle, enabled = !chapter.closed, modifier = Modifier.fillMaxWidth()) {
         Row(
             modifier = Modifier.padding(ToolboxSpacing.mediumSmall),
             verticalAlignment = Alignment.CenterVertically,

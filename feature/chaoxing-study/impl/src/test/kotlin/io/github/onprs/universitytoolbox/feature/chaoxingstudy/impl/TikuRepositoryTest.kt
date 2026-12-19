@@ -44,6 +44,7 @@ import okhttp3.OkHttpClient
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -304,6 +305,35 @@ class TikuRepositoryTest {
         assertEquals(1, summary.cacheHits)
         assertEquals(TOTAL_EXPECTED_TOKENS, summary.totalTokens)
     }
+
+    @Test
+    fun `syncTransportEndpointPolicy produces value-equal policies when unchanged and distinct when changed`() =
+        runTest {
+            assertTrue(
+                repository.saveModel(
+                    TikuModelDraft(
+                        displayName = "LocalOllama",
+                        protocol = TikuRepository.PROTOCOL_OLLAMA,
+                        baseUrl = "http://127.0.0.1:11434/api",
+                        upstreamModel = "qwen2.5",
+                        allowLoopback = true,
+                    ),
+                ) is AppResult.Success,
+            )
+
+            repository.syncTransportEndpointPolicy()
+            val firstPolicy = transport.currentTikuEndpointPolicy()
+            repository.syncTransportEndpointPolicy()
+            val secondPolicy = transport.currentTikuEndpointPolicy()
+            assertEquals(firstPolicy, secondPolicy)
+            assertEquals(firstPolicy.hashCode(), secondPolicy.hashCode())
+
+            repository.syncTransportEndpointPolicy(
+                extraAllowed = Triple("https://192.168.1.20:8443/v1".toHttpUrl(), false, true),
+            )
+            val updatedPolicy = transport.currentTikuEndpointPolicy()
+            assertNotEquals(firstPolicy, updatedPolicy)
+        }
 
     private class MutableLicenseEngine : LicenseEngine {
         private val flow = MutableStateFlow<LicenseState>(

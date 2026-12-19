@@ -96,6 +96,7 @@ fun CacheAndUsageScreen(viewModel: CacheAndUsageViewModel, onBack: () -> Unit) {
             onReleaseFont = viewModel::releaseSecretFontMemory,
             onDeleteFont = viewModel::deleteSecretFontAsset,
             onSaveSettings = viewModel::saveRuntimeSettings,
+            onResetSettings = viewModel::resetRuntimeSettings,
             onPurgeExpired = viewModel::purgeExpiredCache,
             onFilterChange = viewModel::updateCacheFilter,
             onInvalidateEntry = viewModel::invalidateCacheEntry,
@@ -111,6 +112,7 @@ private fun CacheAndUsageBody(
     onReleaseFont: () -> Unit,
     onDeleteFont: () -> Unit,
     onSaveSettings: (StudyRuntimeSettings) -> Unit,
+    onResetSettings: () -> Unit,
     onPurgeExpired: () -> Unit,
     onFilterChange: (String) -> Unit,
     onInvalidateEntry: (String) -> Unit,
@@ -125,7 +127,11 @@ private fun CacheAndUsageBody(
             SecretFontCard(state.secretFontState, onDownloadFont, onReleaseFont, onDeleteFont)
         }
         item(key = "settings") {
-            RuntimeSettingsCard(settings = state.settings, onSave = onSaveSettings)
+            RuntimeSettingsCard(
+                settings = state.settings,
+                onSave = onSaveSettings,
+                onReset = onResetSettings,
+            )
         }
         item(key = "cache_header") {
             ToolboxSectionHeader(
@@ -204,13 +210,14 @@ private fun UsageSummaryCard(summary: TikuUsageSummary) {
 }
 
 @Composable
-private fun SecretFontCard(
+internal fun SecretFontCard(
     fontState: SecretFontAssetState,
     onDownload: () -> Unit,
     onRelease: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val statusText = when {
+        !fontState.isStatusReady -> stringResource(R.string.chaoxing_study_font_status_checking)
         fontState.isLoadedInMemory -> stringResource(R.string.chaoxing_study_font_status_loaded)
         fontState.isDownloaded -> stringResource(R.string.chaoxing_study_font_status_ready)
         else -> stringResource(R.string.chaoxing_study_font_status_missing)
@@ -236,18 +243,22 @@ private fun SecretFontCard(
             fontState.errorMessage?.takeIf { it.isNotBlank() }?.let { err ->
                 Text(text = err, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
-                Button(onClick = onDownload, enabled = !fontState.isDownloading) {
-                    Text(text = stringResource(R.string.chaoxing_study_font_download))
-                }
-                if (fontState.isLoadedInMemory) {
-                    OutlinedButton(onClick = onRelease) {
-                        Text(text = stringResource(R.string.chaoxing_study_font_release))
+            if (fontState.isStatusReady) {
+                Row(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+                    if (!fontState.isDownloaded && !fontState.isLoadedInMemory) {
+                        Button(onClick = onDownload, enabled = !fontState.isDownloading) {
+                            Text(text = stringResource(R.string.chaoxing_study_font_download))
+                        }
                     }
-                }
-                if (fontState.isDownloaded) {
-                    TextButton(onClick = onDelete, enabled = !fontState.isDownloading) {
-                        Text(text = stringResource(R.string.chaoxing_study_font_delete))
+                    if (fontState.isLoadedInMemory) {
+                        OutlinedButton(onClick = onRelease) {
+                            Text(text = stringResource(R.string.chaoxing_study_font_release))
+                        }
+                    }
+                    if (fontState.isDownloaded) {
+                        TextButton(onClick = onDelete, enabled = !fontState.isDownloading) {
+                            Text(text = stringResource(R.string.chaoxing_study_font_delete))
+                        }
                     }
                 }
             }
@@ -256,7 +267,11 @@ private fun SecretFontCard(
 }
 
 @Composable
-private fun RuntimeSettingsCard(settings: StudyRuntimeSettings, onSave: (StudyRuntimeSettings) -> Unit) {
+internal fun RuntimeSettingsCard(
+    settings: StudyRuntimeSettings,
+    onSave: (StudyRuntimeSettings) -> Unit,
+    onReset: () -> Unit,
+) {
     var globalVal by remember(settings.globalConcurrency) { mutableFloatStateOf(settings.globalConcurrency.toFloat()) }
     var accountVal by remember(settings.perAccountConcurrency) {
         mutableFloatStateOf(settings.perAccountConcurrency.toFloat())
@@ -302,20 +317,22 @@ private fun RuntimeSettingsCard(settings: StudyRuntimeSettings, onSave: (StudyRu
                 range = minInterval..maxInterval,
                 onChange = { intervalVal = it },
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
-                FilterChip(
-                    selected = defaultMode == WorkSubmitMode.REVIEW,
-                    onClick = { defaultMode = WorkSubmitMode.REVIEW },
-                    label = { Text(text = stringResource(R.string.chaoxing_study_mode_review)) },
-                )
-                FilterChip(
-                    selected = defaultMode == WorkSubmitMode.AUTO,
-                    onClick = { defaultMode = WorkSubmitMode.AUTO },
-                    label = { Text(text = stringResource(R.string.chaoxing_study_mode_auto)) },
-                )
-            }
-            Button(
-                onClick = {
+            WorkSubmitModeRow(
+                selectedMode = defaultMode,
+                onSelect = { defaultMode = it },
+            )
+            RuntimeSettingsActionsRow(
+                modifier = Modifier.align(Alignment.End),
+                onReset = {
+                    val defaults = StudyRuntimeSettings()
+                    globalVal = defaults.globalConcurrency.toFloat()
+                    accountVal = defaults.perAccountConcurrency.toFloat()
+                    tikuVal = defaults.tikuConcurrency.toFloat()
+                    intervalVal = defaults.requestIntervalMs.toFloat()
+                    defaultMode = defaults.defaultWorkSubmitMode
+                    onReset()
+                },
+                onSave = {
                     onSave(
                         settings.copy(
                             globalConcurrency = globalVal.roundToInt(),
@@ -326,11 +343,39 @@ private fun RuntimeSettingsCard(settings: StudyRuntimeSettings, onSave: (StudyRu
                         ),
                     )
                 },
-                modifier = Modifier.align(Alignment.End),
-            ) {
-                Text(text = stringResource(R.string.chaoxing_study_save))
-            }
+            )
         }
+    }
+}
+
+@Composable
+private fun RuntimeSettingsActionsRow(modifier: Modifier, onReset: () -> Unit, onSave: () -> Unit) {
+    Row(
+        modifier = modifier,
+        horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
+    ) {
+        TextButton(onClick = onReset) {
+            Text(text = stringResource(R.string.chaoxing_study_reset_defaults))
+        }
+        Button(onClick = onSave) {
+            Text(text = stringResource(R.string.chaoxing_study_save))
+        }
+    }
+}
+
+@Composable
+private fun WorkSubmitModeRow(selectedMode: String, onSelect: (String) -> Unit) {
+    Row(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+        FilterChip(
+            selected = selectedMode == WorkSubmitMode.REVIEW,
+            onClick = { onSelect(WorkSubmitMode.REVIEW) },
+            label = { Text(text = stringResource(R.string.chaoxing_study_mode_review)) },
+        )
+        FilterChip(
+            selected = selectedMode == WorkSubmitMode.AUTO,
+            onClick = { onSelect(WorkSubmitMode.AUTO) },
+            label = { Text(text = stringResource(R.string.chaoxing_study_mode_auto)) },
+        )
     }
 }
 

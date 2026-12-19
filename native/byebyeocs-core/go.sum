@@ -1,7 +1,7 @@
-github.com/onprs/ByebyeOCS-Chaoxing v0.1.2-0.20261219022754-a72835bb7ee2 h1:lIwqbCX7kcAhOrhwuY2d3hP2gXC4bSW7KlHcSWT9CVQ=
-github.com/onprs/ByebyeOCS-Chaoxing v0.1.2-0.20261219022754-a72835bb7ee2/go.mod h1:bFmjchuOkv7nPeHkVDN9z60vBBnx6Aw9SkSB1ghlDHY=
-github.com/onprs/ByebyeOCS-Tiku v0.1.1-0.20261219033348-86e493e44153 h1:ZXchgbMxXihQZqiHk8n5dZXELSlHxWBzhpWd+yuzOOc=
-github.com/onprs/ByebyeOCS-Tiku v0.1.1-0.20261219033348-86e493e44153/go.mod h1:12A1mcFqIDSWpjWykKb5Rw7TGYQ4MToGGlp/oOxd/xA=
+github.com/onprs/ByebyeOCS-Chaoxing v0.2.0 h1:FwDCJpJghqJfMWgqklyJoQzqNjwsmQrKGO4/7HuHJVw=
+github.com/onprs/ByebyeOCS-Chaoxing v0.2.0/go.mod h1:bFmjchuOkv7nPeHkVDN9z60vBBnx6Aw9SkSB1ghlDHY=
+github.com/onprs/ByebyeOCS-Tiku v0.2.0 h1:rpTp0MMkqlzNwrfpzEAwPE0ZRUDeiHlulllAHR+l4z4=
+github.com/onprs/ByebyeOCS-Tiku v0.2.0/go.mod h1:12A1mcFqIDSWpjWykKb5Rw7TGYQ4MToGGlp/oOxd/xA=
 golang.org/x/image v0.45.0 h1:FMb1nTbH5H9vF55SriQHgFw5GnNL9Jg6L25BwXKzhB0=
 golang.org/x/image v0.45.0/go.mod h1:n62x/7RqlwXDvGsSU4u6IUTUf6KghUZ9Bt7cG/T9Fx4=
 golang.org/x/net v0.60.0 h1:79p50tfZlm0J9YfoDsSi639qSXNGVwEzOPLCxM2FsYU=

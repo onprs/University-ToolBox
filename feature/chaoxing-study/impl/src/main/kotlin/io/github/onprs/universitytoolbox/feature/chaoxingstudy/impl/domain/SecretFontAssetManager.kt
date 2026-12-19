@@ -21,6 +21,7 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -32,6 +33,7 @@ import okhttp3.Response
  * 外置动态混淆字形参考库（`secretfont_reference.bin.gz`，13.45 MiB）的状态快照。
  */
 data class SecretFontAssetState(
+    val isStatusReady: Boolean = true,
     val isDownloaded: Boolean = false,
     val isLoadedInMemory: Boolean = false,
     val fileSizeBytes: Long = 0L,
@@ -44,15 +46,31 @@ data class SecretFontAssetState(
  * 管理外置字形参考库的按需下载、固定 SHA-256 完整性校验、原生引擎加载与内存释放。
  */
 @Singleton
-class SecretFontAssetManager @Inject constructor(
-    @param:ApplicationContext private val context: Context,
-    @param:RootHttpClient private val rootHttpClient: OkHttpClient,
+class SecretFontAssetManager internal constructor(
+    private val context: Context,
+    private val rootHttpClient: OkHttpClient,
     private val nativeGateway: NativeCoreGateway,
     private val preferencesRepository: StudyPreferencesRepository,
     private val dispatchers: DispatcherProvider,
+    private val expectedSha256: String,
 ) {
+    @Inject
+    constructor(
+        @ApplicationContext context: Context,
+        @RootHttpClient rootHttpClient: OkHttpClient,
+        nativeGateway: NativeCoreGateway,
+        preferencesRepository: StudyPreferencesRepository,
+        dispatchers: DispatcherProvider,
+    ) : this(
+        context = context,
+        rootHttpClient = rootHttpClient,
+        nativeGateway = nativeGateway,
+        preferencesRepository = preferencesRepository,
+        dispatchers = dispatchers,
+        expectedSha256 = EXPECTED_SHA256,
+    )
     private val mutex = Mutex()
-    private val mutableState = MutableStateFlow(SecretFontAssetState())
+    private val mutableState = MutableStateFlow(SecretFontAssetState(isStatusReady = false))
     val state: StateFlow<SecretFontAssetState> = mutableState.asStateFlow()
 
     private val assetDir: File
@@ -62,24 +80,18 @@ class SecretFontAssetManager @Inject constructor(
         get() = File(assetDir, REFERENCE_FILE_NAME)
 
     suspend fun refreshStatus(preserveError: String? = null): SecretFontAssetState = withContext(dispatchers.io) {
-        val file = referenceFile
-        val exists = file.isFile && file.length() > 0L
-        val nativeStatus = (nativeGateway.secretFontStatus() as? AppResult.Success)?.data
-        val loaded = nativeStatus?.let { it.defaultLoaded || it.engineLoaded || it.embedded } ?: false
-        val next = mutableState.value.copy(
-            isDownloaded = exists,
-            isLoadedInMemory = loaded,
-            fileSizeBytes = if (exists) file.length() else 0L,
-            errorMessage = preserveError,
-        )
-        mutableState.value = next
-        next
+        if (mutableState.value.isDownloading) {
+            return@withContext mutableState.value
+        }
+        mutex.withLock {
+            refreshStatusLocked(preserveError)
+        }
     }
 
     /** 确保参考库已下载、校验通过并加载到 Go 原生内核中。 */
     suspend fun ensureLoadedForQuiz(): AppResult<Unit> = mutex.withLock {
         withContext(dispatchers.io) {
-            val status = refreshStatus()
+            val status = refreshStatusLocked()
             if (status.isLoadedInMemory) {
                 return@withContext AppResult.Success(Unit)
             }
@@ -90,16 +102,16 @@ class SecretFontAssetManager @Inject constructor(
                 )
             }
             val actualHash = sha256File(file)
-            if (!actualHash.equals(EXPECTED_SHA256, ignoreCase = true)) {
+            if (!actualHash.equals(expectedSha256, ignoreCase = true)) {
                 file.delete()
-                refreshStatus()
+                refreshStatusLocked()
                 return@withContext AppResult.Failure(
                     DomainError.Security("本地字形参考库完整性校验失败，已清理损坏文件，请重新下载"),
                 )
             }
             val loadRes = nativeGateway.loadSecretFontReferenceFile(file.absolutePath)
             val errMsg = (loadRes as? AppResult.Failure)?.error?.message
-            refreshStatus(preserveError = errMsg)
+            refreshStatusLocked(preserveError = errMsg)
             loadRes
         }
     }
@@ -107,23 +119,30 @@ class SecretFontAssetManager @Inject constructor(
     /** 按需从指定或默认 HTTPS 地址下载字形参考库并校验固定 SHA-256；支持协程取消中断与临时文件清理。 */
     suspend fun downloadAndVerify(overrideUrl: String? = null): AppResult<Unit> = mutex.withLock {
         withContext(dispatchers.io) {
+            val existingResult = reuseVerifiedLocalAssetIfReady(overrideUrl)
+            if (existingResult != null) {
+                return@withContext existingResult
+            }
             val targetUrl = overrideUrl?.trim()?.takeIf { it.isNotEmpty() }
                 ?: preferencesRepository.getCurrentSettings().secretFontDownloadUrl
             if (!targetUrl.startsWith("https://", ignoreCase = true)) {
                 return@withContext AppResult.Failure(DomainError.Validation("字形参考库下载地址必须使用 HTTPS"))
             }
 
-            mutableState.value = mutableState.value.copy(
-                isDownloading = true,
-                downloadProgress = 0f,
-                errorMessage = null,
-            )
+            mutableState.update { current ->
+                current.copy(
+                    isStatusReady = true,
+                    isDownloading = true,
+                    downloadProgress = 0f,
+                    errorMessage = null,
+                )
+            }
             val tmpFile = File(assetDir.apply { mkdirs() }, "$REFERENCE_FILE_NAME.tmp")
             var finalError: String? = null
             try {
                 val request = Request.Builder().url(targetUrl).get().build()
                 val downloadHash = executeStreamingDownload(request, tmpFile)
-                if (!downloadHash.equals(EXPECTED_SHA256, ignoreCase = true)) {
+                if (!downloadHash.equals(expectedSha256, ignoreCase = true)) {
                     finalError = "下载文件 SHA-256 校验不匹配，已中止安装"
                     return@withContext AppResult.Failure(DomainError.Security(finalError))
                 }
@@ -137,7 +156,7 @@ class SecretFontAssetManager @Inject constructor(
                 if (loadRes is AppResult.Failure) {
                     finalError = loadRes.error.message
                 }
-                mutableState.value = mutableState.value.copy(downloadProgress = 1f)
+                mutableState.update { it.copy(downloadProgress = 1f) }
                 loadRes
             } catch (err: IOException) {
                 currentCoroutineContext().ensureActive()
@@ -150,22 +169,24 @@ class SecretFontAssetManager @Inject constructor(
                 if (tmpFile.exists()) {
                     tmpFile.delete()
                 }
-                mutableState.value = mutableState.value.copy(
-                    isDownloading = false,
-                    errorMessage = finalError,
-                )
+                mutableState.update { current ->
+                    current.copy(
+                        isDownloading = false,
+                        errorMessage = finalError,
+                    )
+                }
                 withContext(NonCancellable) {
-                    refreshStatus(preserveError = finalError)
+                    refreshStatusLocked(preserveError = finalError)
                 }
             }
         }
     }
 
     /** 响应低内存或测验结束时主动释放 Go 侧约 18 MiB 解压参考库内存。 */
-    suspend fun releaseMemory() {
+    suspend fun releaseMemory() = mutex.withLock {
         withContext(dispatchers.io) {
             nativeGateway.releaseSecretFontReference()
-            refreshStatus()
+            refreshStatusLocked()
         }
     }
 
@@ -182,8 +203,41 @@ class SecretFontAssetManager @Inject constructor(
             if (referenceFile.exists()) {
                 referenceFile.delete()
             }
-            refreshStatus()
+            refreshStatusLocked()
         }
+    }
+
+    private suspend fun reuseVerifiedLocalAssetIfReady(overrideUrl: String?): AppResult<Unit>? {
+        if (!overrideUrl.isNullOrBlank()) return null
+        val existingFile = referenceFile
+        if (!existingFile.isFile || existingFile.length() <= 0L) return null
+        if (!sha256File(existingFile).equals(expectedSha256, ignoreCase = true)) return null
+        val status = refreshStatusLocked()
+        if (status.isLoadedInMemory) {
+            return AppResult.Success(Unit)
+        }
+        val loadRes = nativeGateway.loadSecretFontReferenceFile(existingFile.absolutePath)
+        val errMsg = (loadRes as? AppResult.Failure)?.error?.message
+        refreshStatusLocked(preserveError = errMsg)
+        return loadRes
+    }
+
+    private suspend fun refreshStatusLocked(preserveError: String? = null): SecretFontAssetState {
+        val file = referenceFile
+        val exists = file.isFile && file.length() > 0L
+        val nativeStatus = (nativeGateway.secretFontStatus() as? AppResult.Success)?.data
+        val loaded = nativeStatus?.let { it.defaultLoaded || it.engineLoaded || it.embedded } ?: false
+        val size = if (exists) file.length() else 0L
+        mutableState.update { current ->
+            current.copy(
+                isStatusReady = true,
+                isDownloaded = exists,
+                isLoadedInMemory = loaded,
+                fileSizeBytes = size,
+                errorMessage = preserveError,
+            )
+        }
+        return mutableState.value
     }
 
     private suspend fun executeStreamingDownload(request: Request, targetFile: File): String {
@@ -234,7 +288,7 @@ class SecretFontAssetManager @Inject constructor(
             digest.update(buffer, 0, read)
             downloaded += read
             val progress = (downloaded.toFloat() / totalLen.toFloat()).coerceIn(0f, 1f)
-            mutableState.value = mutableState.value.copy(downloadProgress = progress)
+            mutableState.update { it.copy(downloadProgress = progress) }
         }
     }
 

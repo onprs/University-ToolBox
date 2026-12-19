@@ -28,6 +28,7 @@ import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material.icons.outlined.School
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
@@ -101,6 +102,7 @@ fun StudyHubScreen(viewModel: StudyHubViewModel, onNavigate: (ChaoxingStudyNavKe
         topBar = {
             StudyHubTopBar(
                 canRefresh = state.selectedAccount != null && state.accessDecision is AccessDecision.Granted,
+                isSyncing = state.isSyncingCourses,
                 onBack = onBack,
                 onOpenModels = { onNavigate(ChaoxingStudyNavKey.TikuModels) },
                 onOpenSettings = { onNavigate(ChaoxingStudyNavKey.CacheAndUsage) },
@@ -144,6 +146,7 @@ fun StudyHubScreen(viewModel: StudyHubViewModel, onNavigate: (ChaoxingStudyNavKe
 @Composable
 private fun StudyHubTopBar(
     canRefresh: Boolean,
+    isSyncing: Boolean,
     onBack: () -> Unit,
     onOpenModels: () -> Unit,
     onOpenSettings: () -> Unit,
@@ -180,7 +183,7 @@ private fun StudyHubTopBar(
                 )
             }
             if (canRefresh) {
-                IconButton(onClick = onRefresh) {
+                IconButton(onClick = onRefresh, enabled = !isSyncing) {
                     Icon(
                         imageVector = Icons.Outlined.Refresh,
                         contentDescription = stringResource(R.string.chaoxing_study_refresh),
@@ -297,7 +300,19 @@ private fun StudyHubList(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (state.filteredCourses.isEmpty()) {
+        if (state.courses.isEmpty() && state.isSyncingCourses) {
+            item(key = "syncing_courses") {
+                SyncingCoursesCard()
+            }
+        } else if (state.filteredCourses.isEmpty() && state.searchQuery.isNotBlank() && state.courses.isNotEmpty()) {
+            item(key = "search_empty") {
+                EmptyStateView(
+                    title = stringResource(R.string.chaoxing_study_hub_search_empty_title),
+                    description = stringResource(R.string.chaoxing_study_hub_search_empty_desc),
+                    icon = Icons.Outlined.Search,
+                )
+            }
+        } else if (state.filteredCourses.isEmpty()) {
             item(key = "no_courses") {
                 EmptyStateView(
                     title = stringResource(R.string.chaoxing_study_hub_no_courses_title),
@@ -314,6 +329,26 @@ private fun StudyHubList(
             ) { course ->
                 CourseSnapshotCard(course = course, onClick = { onOpenCourse(course) })
             }
+        }
+    }
+}
+
+@Composable
+private fun SyncingCoursesCard() {
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(ToolboxSpacing.medium),
+            horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.mediumSmall),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp)
+            Text(
+                text = stringResource(R.string.chaoxing_study_hub_syncing_courses),
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
         }
     }
 }

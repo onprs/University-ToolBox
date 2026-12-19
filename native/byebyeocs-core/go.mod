@@ -3,8 +3,8 @@ module github.com/onprs/University-ToolBox/native/byebyeocs-core
 go 1.26.0
 
 require (
-	github.com/onprs/ByebyeOCS-Chaoxing v0.1.2-0.20261219022754-a72835bb7ee2
-	github.com/onprs/ByebyeOCS-Tiku v0.1.1-0.20261219033348-86e493e44153
+	github.com/onprs/ByebyeOCS-Chaoxing v0.2.0
+	github.com/onprs/ByebyeOCS-Tiku v0.2.0
 )
 
 require (

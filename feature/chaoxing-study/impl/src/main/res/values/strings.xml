@@ -20,6 +20,9 @@
     <string name="chaoxing_study_hub_search_courses">Search courses or teachers</string>
     <string name="chaoxing_study_hub_no_courses_title">No Synced Courses</string>
     <string name="chaoxing_study_hub_no_courses_desc">Tap refresh to load courses for the selected account.</string>
+    <string name="chaoxing_study_hub_syncing_courses">Syncing course list...</string>
+    <string name="chaoxing_study_hub_search_empty_title">No Matching Courses</string>
+    <string name="chaoxing_study_hub_search_empty_desc">Try another course title or teacher keyword.</string>
     <string name="chaoxing_study_hub_course_progress">%1$d / %2$d task points</string>
     <string name="chaoxing_study_hub_course_closed">Closed</string>
     <string name="chaoxing_study_hub_plan_progress">%1$d / %2$d tasks</string>
@@ -36,6 +39,10 @@
     <string name="chaoxing_study_course_selected_pending">%1$d pending task points selected</string>
     <string name="chaoxing_study_course_empty_title">Chapters Not Synced</string>
     <string name="chaoxing_study_course_empty_desc">Tap Sync Chapters to load chapter list and task point progress.</string>
+    <string name="chaoxing_study_course_discovering">Syncing course chapters and task points...</string>
+    <string name="chaoxing_study_course_discover_failed_title">Chapter Sync Failed</string>
+    <string name="chaoxing_study_course_no_chapters_title">No Chapters Available</string>
+    <string name="chaoxing_study_course_no_chapters_desc">This course currently has no selectable chapters. Tap Sync Chapters to refresh.</string>
     <string name="chaoxing_study_course_chapter_summary">%1$d / %2$d passed</string>
 
     <string name="chaoxing_study_runner_title">Study Plan Progress</string>
@@ -98,10 +105,12 @@
     <string name="chaoxing_study_font_download">Download Reference Pack</string>
     <string name="chaoxing_study_font_release">Release Memory</string>
     <string name="chaoxing_study_font_delete">Delete Pack</string>
+    <string name="chaoxing_study_font_status_checking">Checking local reference pack...</string>
     <string name="chaoxing_study_font_status_loaded">Downloaded · Loaded in memory</string>
     <string name="chaoxing_study_font_status_ready">Downloaded · Ready</string>
     <string name="chaoxing_study_font_status_missing">Not downloaded</string>
     <string name="chaoxing_study_settings_title">Execution Settings</string>
+    <string name="chaoxing_study_reset_defaults">Reset Defaults</string>
     <string name="chaoxing_study_settings_global_conc">Global Concurrency (1-16)</string>
     <string name="chaoxing_study_settings_account_conc">Per-Account Concurrency (1-6)</string>
     <string name="chaoxing_study_settings_tiku_conc">Tiku Concurrency (1-8)</string>

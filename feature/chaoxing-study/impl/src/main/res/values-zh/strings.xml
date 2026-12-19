@@ -20,6 +20,9 @@
     <string name="chaoxing_study_hub_search_courses">搜索课程名称或教师</string>
     <string name="chaoxing_study_hub_no_courses_title">暂无课程目录</string>
     <string name="chaoxing_study_hub_no_courses_desc">点击右上角刷新同步当前账号的课程列表。</string>
+    <string name="chaoxing_study_hub_syncing_courses">正在同步课程列表…</string>
+    <string name="chaoxing_study_hub_search_empty_title">未找到匹配课程</string>
+    <string name="chaoxing_study_hub_search_empty_desc">请更换课程名称或教师关键字后重试。</string>
     <string name="chaoxing_study_hub_course_progress">已完成 %1$d / %2$d 任务点</string>
     <string name="chaoxing_study_hub_course_closed">已结课</string>
     <string name="chaoxing_study_hub_plan_progress">已完成 %1$d / %2$d 项</string>
@@ -36,6 +39,10 @@
     <string name="chaoxing_study_course_selected_pending">已选 %1$d 个待完成任务点</string>
     <string name="chaoxing_study_course_empty_title">尚未同步章节任务点</string>
     <string name="chaoxing_study_course_empty_desc">点击“同步章节”获取完整目录与未完成任务点。</string>
+    <string name="chaoxing_study_course_discovering">正在同步课程章节与任务点…</string>
+    <string name="chaoxing_study_course_discover_failed_title">章节目录同步失败</string>
+    <string name="chaoxing_study_course_no_chapters_title">暂无可选章节</string>
+    <string name="chaoxing_study_course_no_chapters_desc">当前课程暂无可学习的章节内容，可点击“同步章节”重新刷新。</string>
     <string name="chaoxing_study_course_chapter_summary">已完成 %1$d / %2$d</string>
 
     <string name="chaoxing_study_runner_title">学习计划进度</string>
@@ -98,10 +105,12 @@
     <string name="chaoxing_study_font_download">下载参考库</string>
     <string name="chaoxing_study_font_release">释放内存</string>
     <string name="chaoxing_study_font_delete">删除文件</string>
+    <string name="chaoxing_study_font_status_checking">正在检查本地参考库…</string>
     <string name="chaoxing_study_font_status_loaded">已下载 · 已加载至内存</string>
     <string name="chaoxing_study_font_status_ready">已下载 · 就绪</string>
     <string name="chaoxing_study_font_status_missing">尚未下载</string>
     <string name="chaoxing_study_settings_title">执行并发与默认策略</string>
+    <string name="chaoxing_study_reset_defaults">恢复默认</string>
     <string name="chaoxing_study_settings_global_conc">全局最大并发（1-16）</string>
     <string name="chaoxing_study_settings_account_conc">单账号并发（1-6）</string>
     <string name="chaoxing_study_settings_tiku_conc">题库并发（1-8）</string>

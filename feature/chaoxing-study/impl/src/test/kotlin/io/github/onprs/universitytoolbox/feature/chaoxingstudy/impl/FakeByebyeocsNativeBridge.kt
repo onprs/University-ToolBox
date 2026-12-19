@@ -3,23 +3,31 @@ package io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl
 import io.github.onprs.universitytoolbox.core.byebyeocsnative.ByebyeocsNativeBridge
 import io.github.onprs.universitytoolbox.core.byebyeocsnative.NativeHostCache
 import io.github.onprs.universitytoolbox.core.byebyeocsnative.NativeHostTransport
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * 供刷课与题库模块 JVM 单测使用的内存原生桥接替身，可拦截记录所有 Chaoxing/Tiku 方法与取消调用。
  */
 internal class FakeByebyeocsNativeBridge : ByebyeocsNativeBridge {
-    val cxCalls = mutableListOf<Pair<String, String>>()
-    val tikuCalls = mutableListOf<String>()
-    val cxCancelCalls = mutableListOf<String>()
-    val tikuCancelCalls = mutableListOf<String>()
-    var fontLoaded: Boolean = false
-    var fontLoadCalls: Int = 0
-    var fontReleaseCalls: Int = 0
+    val cxCalls = CopyOnWriteArrayList<Pair<String, String>>()
+    val tikuCalls = CopyOnWriteArrayList<String>()
+    val cxCancelCalls = CopyOnWriteArrayList<String>()
+    val tikuCancelCalls = CopyOnWriteArrayList<String>()
 
-    var cxHandler: (method: String, paramsJson: String) -> String = { method, _ ->
+    @Volatile var lastCxCreateConfigJson: String? = null
+
+    @Volatile var fontLoaded: Boolean = false
+    private val fontLoadCount = AtomicInteger(0)
+    private val fontReleaseCount = AtomicInteger(0)
+    val fontLoadCalls: Int get() = fontLoadCount.get()
+    val fontReleaseCalls: Int get() = fontReleaseCount.get()
+
+    @Volatile var cxHandler: (method: String, paramsJson: String) -> String = { method, _ ->
         """{"schema_version":"v1","ok":false,"error":{"code":"unhandled","class":"validation","message":"$method"}}"""
     }
-    var tikuHandler: (reqJson: String) -> String = {
+
+    @Volatile var tikuHandler: (reqJson: String) -> String = {
         """{"api_version":"v1","ok":false,"error":{"code":"unhandled","message":"unhandled"}}"""
     }
 
@@ -29,8 +37,10 @@ internal class FakeByebyeocsNativeBridge : ByebyeocsNativeBridge {
 
     override fun registerHostCache(cache: NativeHostCache?) = Unit
 
-    override fun cxCreateEngine(configJson: String): String =
-        """{"schema_version":"v1","ok":true,"data":{"handle":101}}"""
+    override fun cxCreateEngine(configJson: String): String {
+        lastCxCreateConfigJson = configJson
+        return """{"schema_version":"v1","ok":true,"data":{"handle":101}}"""
+    }
 
     override fun cxInvoke(handle: Long, callId: String, method: String, paramsJson: String): String {
         cxCalls.add(method to paramsJson)
@@ -50,13 +60,13 @@ internal class FakeByebyeocsNativeBridge : ByebyeocsNativeBridge {
     }
 
     override fun secretFontLoadFile(path: String): String {
-        fontLoadCalls++
+        fontLoadCount.incrementAndGet()
         fontLoaded = true
         return """{"schema_version":"v1","ok":true,"data":{"loaded":true}}"""
     }
 
     override fun secretFontRelease(): String {
-        fontReleaseCalls++
+        fontReleaseCount.incrementAndGet()
         fontLoaded = false
         return """{"schema_version":"v1","ok":true,"data":{"released":true}}"""
     }
