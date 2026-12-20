@@ -656,6 +656,44 @@ class StudyUxFixesTest {
         collectJob.cancel()
     }
 
+    @Test
+    fun `courseDetailViewModel resets custom chapter selection after plan creation succeeds`() = runTest {
+        bridge.cxHandler = { method, _ ->
+            when (method) {
+                "engine.update_pacing" -> """{"schema_version":"v1","ok":true,"data":{}}"""
+                "course.discover" -> CX_TWO_OPEN_DOCUMENT_CHAPTERS
+                "document.execute" ->
+                    """{"schema_version":"v1","ok":true,"data":{"completed":true,""" +
+                        """"platform_completion":{"status":"confirmed","passed":true,""" +
+                        """"source":"chaoxing.document"}}}"""
+
+                else -> """{"schema_version":"v1","ok":true,"data":{}}"""
+            }
+        }
+        sessionProvider.setAccounts(listOf(sharedAccount("acc-1", "uid-1", "张三")))
+        val navKey = ChaoxingStudyNavKey.CourseDetail("acc-1", "c_reset_sel", "cl1", "cp1", "操作系统")
+        val vm = trackViewModel("detail_reset_sel") { CourseDetailViewModel(navKey, planCoordinator, prefs) }
+        val collectJob = backgroundScope.launch(Dispatchers.Unconfined) { vm.uiState.collect {} }
+
+        val initial = awaitState(vm.uiState) { !it.isInitializing && !it.isDiscovering && it.chapters.size == 2 }
+        assertEquals(setOf("ch1", "ch2"), initial.selectedChapterIds)
+
+        // 用户自定义仅勾选 ch1
+        vm.toggleChapter("ch2")
+        awaitState(vm.uiState) { it.selectedChapterIds == setOf("ch1") }
+
+        var createdPlanId: String? = null
+        vm.createAndStartPlan { createdPlanId = it }
+
+        // ch1 执行完成后，已选章节自动更新为剩余待完成的 ch2，避免停留在已完成章节
+        val afterPlan = awaitState(vm.uiState) {
+            createdPlanId != null && it.passedTaskPointCount == 1 && it.selectedChapterIds == setOf("ch2")
+        }
+        assertEquals(1, afterPlan.pendingTaskCount)
+        assertEquals(setOf("ch2"), afterPlan.selectedChapterIds)
+        collectJob.cancel()
+    }
+
     private suspend fun awaitDiscoverCompleted(vm: CourseDetailViewModel) {
         vm.clearMessage()
         awaitState(vm.uiState) { it.statusMessage == null }
@@ -687,6 +725,18 @@ private const val CX_FIRST_CLOSED_SECOND_OPEN = """{
              "attachments":[{"card_index":0,"object_id":"o1","task_point_id":"j1","kind":"video","passed":false}]},
             {"chapter_id":"ch2","number":"1.2","title":"语法分析","sort_order":2,"closed":false,
              "attachments":[{"card_index":0,"object_id":"o2","task_point_id":"j2","kind":"video","passed":false}]}
+        ]
+    }
+}"""
+private const val CX_TWO_OPEN_DOCUMENT_CHAPTERS = """{
+    "schema_version":"v1","ok":true,"data":{
+        "course":{"course_id":"c_reset_sel","class_id":"cl1","cpi":"cp1"},
+        "title":"操作系统","teacher":"陈老师","platform_modified_at":100,
+        "chapters":[
+            {"chapter_id":"ch1","number":"1.1","title":"进程管理","sort_order":1,"closed":false,
+             "attachments":[{"card_index":0,"object_id":"o1","task_point_id":"j1","kind":"document","passed":false}]},
+            {"chapter_id":"ch2","number":"1.2","title":"内存管理","sort_order":2,"closed":false,
+             "attachments":[{"card_index":0,"object_id":"o2","task_point_id":"j2","kind":"document","passed":false}]}
         ]
     }
 }"""

@@ -75,6 +75,8 @@ data class StudyCourseSnapshotEntity(
     val totalTaskPoints: Int,
     val passedTaskPoints: Int,
     val syncedAtMs: Long,
+    val sortOrder: Int = 0,
+    val progressSyncedAtMs: Long = 0L,
 )
 
 @Entity(

@@ -93,6 +93,7 @@ class StudyPlanCoordinator @Inject constructor(
     private val globalGate = DynamicConcurrencyGate(StudyRuntimeSettings.DEFAULT_GLOBAL_CONCURRENCY)
     private val tikuGate = DynamicConcurrencyGate(StudyRuntimeSettings.DEFAULT_TIKU_CONCURRENCY)
     private val pacingMutex = Mutex()
+    private val planProgressMutex = Mutex()
     private val snapshotWriteMutex = Mutex()
     private val statusMutex = Mutex()
     private val statusEpoch = AtomicLong(0L)
@@ -158,11 +159,18 @@ class StudyPlanCoordinator @Inject constructor(
         }
     }
 
-    /** 同步指定账号的学习通课程列表，事务性替换该账号快照并保留各门课已发现的章节进度。 */
+    /** 同步指定账号的学习通课程列表，事务性替换该账号快照并保留各门课已发现的章节进度与平台原始排序。 */
     suspend fun syncCourses(accountId: String): AppResult<List<CxCourse>> {
         accessGuard.requireAllowed()?.let { return AppResult.Failure(it) }
         val res = mediaRunner.listCourses(accountId)
-        if (res is AppResult.Failure) return res
+        if (res is AppResult.Failure) {
+            storage.recordDiagnosticEvent(
+                action = "study_sync_courses",
+                status = "FAILURE",
+                summary = StudyNativeErrorCodec.decode(res.error.message).detail,
+            )
+            return res
+        }
         val data = (res as AppResult.Success).data
         val dedupedCourses = data.courses.distinctBy { "${it.courseId}_${it.classId}" }
         val nowMs = storage.timeProvider.currentTimeMillis()
@@ -172,6 +180,12 @@ class StudyPlanCoordinator @Inject constructor(
             val merged = mergeSyncedCourseSnapshots(accountId, dedupedCourses, existingByKey, nowMs)
             storage.snapshotDao.replaceForAccount(accountId, merged)
         }
+        val closedCount = dedupedCourses.count { it.platformState == StudyCourseOrdering.STATE_CLOSED }
+        storage.recordDiagnosticEvent(
+            action = "study_sync_courses",
+            status = "SUCCESS",
+            summary = "已同步 ${dedupedCourses.size} 门课程（进行中 ${dedupedCourses.size - closedCount}，已结课 $closedCount）",
+        )
         return AppResult.Success(dedupedCourses)
     }
 
@@ -252,6 +266,11 @@ class StudyPlanCoordinator @Inject constructor(
         storage.planDao.upsert(plan)
         storage.taskDao.upsertAll(tasks)
         storage.appendLog(planId, "", "INFO", "plan", "已创建并启动计划，包含 ${tasks.size} 个任务点")
+        storage.recordDiagnosticEvent(
+            action = "study_plan_start",
+            status = "STARTED",
+            summary = "${plan.courseName}：共 ${tasks.size} 个任务点",
+        )
         launchPlanExecution(planId)
         return AppResult.Success(plan)
     }
@@ -541,26 +560,30 @@ class StudyPlanCoordinator @Inject constructor(
         finalize: Boolean = false,
         expectedGeneration: Long? = null,
     ) {
-        if (expectedGeneration != null && !isPlanGenerationActive(planId, expectedGeneration)) return
-        val plan = storage.planDao.getById(planId) ?: return
-        if (expectedGeneration != null &&
-            (plan.status == StudyPlanStatus.PAUSED || plan.status == StudyPlanStatus.STOPPED)
-        ) {
-            return
+        var updated = false
+        var finishEvent: Pair<String, String>? = null
+        planProgressMutex.withLock {
+            if (expectedGeneration != null && !isPlanGenerationActive(planId, expectedGeneration)) return@withLock
+            val plan = storage.planDao.getById(planId) ?: return@withLock
+            val isStopped = plan.status == StudyPlanStatus.PAUSED || plan.status == StudyPlanStatus.STOPPED
+            if (expectedGeneration != null && isStopped) return@withLock
+            val tasks = storage.taskDao.getByPlan(planId)
+            val progress = evaluatePlanProgress(plan, tasks, finalize)
+            syncCompletedTasksIntoCourseSnapshot(plan, tasks)
+            storage.planDao.updateProgress(
+                planId,
+                progress.nextStatus,
+                progress.completed,
+                progress.message,
+                storage.timeProvider.currentTimeMillis(),
+            )
+            updated = true
+            finishEvent = progress.finishEvent
         }
-        val tasks = storage.taskDao.getByPlan(planId)
-        val completed = tasks.count { it.status in FINISHED_STATUSES }
-        val hasReview = tasks.any { it.status == StudyTaskStatus.WAITING_REVIEW }
-        val hasAttention = tasks.any { it.status in ATTENTION_STATUSES }
-        val nextStatus = resolveNextPlanStatus(
-            current = plan.status,
-            allFinished = completed == tasks.size,
-            finalize = finalize,
-            needsAttention = hasReview || hasAttention,
-        )
-        val message = resolvePlanStatusMessage(nextStatus, completed, tasks.size, hasReview, plan.lastMessage)
-        syncCompletedTasksIntoCourseSnapshot(plan, tasks)
-        storage.planDao.updateProgress(planId, nextStatus, completed, message, storage.timeProvider.currentTimeMillis())
+        if (!updated) return
+        finishEvent?.let { (status, summary) ->
+            storage.recordDiagnosticEvent("study_plan_finish", status, summary)
+        }
         refreshServiceStatus()
     }
 
@@ -580,6 +603,7 @@ class StudyPlanCoordinator @Inject constructor(
                     totalTaskPoints = allPoints.size,
                     passedTaskPoints = allPoints.count { it.passed },
                     syncedAtMs = nextSyncedAtMs,
+                    progressSyncedAtMs = nextSyncedAtMs,
                 ),
             )
         }
@@ -825,6 +849,38 @@ private class DiscoverFlightCoordinator(private val appScope: CoroutineScope) {
     }
 }
 
+private data class PlanProgressEvaluation(
+    val nextStatus: String,
+    val completed: Int,
+    val message: String,
+    val finishEvent: Pair<String, String>?,
+)
+
+private fun evaluatePlanProgress(
+    plan: StudyPlanEntity,
+    tasks: List<StudyTaskEntity>,
+    finalize: Boolean,
+): PlanProgressEvaluation {
+    val completed = tasks.count { it.status in FINISHED_STATUSES }
+    val hasReview = tasks.any { it.status == StudyTaskStatus.WAITING_REVIEW }
+    val hasAttention = tasks.any { it.status in ATTENTION_STATUSES }
+    val nextStatus = resolveNextPlanStatus(
+        current = plan.status,
+        allFinished = completed == tasks.size,
+        finalize = finalize,
+        needsAttention = hasReview || hasAttention,
+    )
+    val message = resolvePlanStatusMessage(nextStatus, completed, tasks.size, hasReview, plan.lastMessage)
+    val isTerminalTransition = nextStatus != plan.status &&
+        (nextStatus == StudyPlanStatus.COMPLETED || nextStatus == StudyPlanStatus.ATTENTION_REQUIRED)
+    val finishEvent = if (isTerminalTransition) {
+        nextStatus to "${plan.courseName}：$completed/${tasks.size}（$message）"
+    } else {
+        null
+    }
+    return PlanProgressEvaluation(nextStatus, completed, message, finishEvent)
+}
+
 private fun resolveNextPlanStatus(
     current: String,
     allFinished: Boolean,
@@ -861,7 +917,9 @@ private fun buildPersistedCourseSnapshot(
 ): StudyCourseSnapshotEntity {
     val allPoints = collectActiveTaskPoints(effectiveChapters)
     val resolvedTitle = snap.title.ifBlank { latest?.title.orEmpty() }
-    val resolvedTeacher = snap.teacher.ifBlank { latest?.teacher.orEmpty() }
+    val resolvedTeacher = StudyCourseOrdering.sanitizeTeacher(
+        StudyCourseOrdering.sanitizeTeacher(snap.teacher).ifBlank { latest?.teacher.orEmpty() },
+    )
     val nextSyncedAtMs = computeMonotonicSyncedAt(latest, encodedChapters, resolvedTitle, resolvedTeacher, nowMs)
     return StudyCourseSnapshotEntity(
         accountId = accountId,
@@ -877,6 +935,8 @@ private fun buildPersistedCourseSnapshot(
         totalTaskPoints = allPoints.size,
         passedTaskPoints = allPoints.count { it.passed },
         syncedAtMs = nextSyncedAtMs,
+        sortOrder = latest?.sortOrder ?: 0,
+        progressSyncedAtMs = nextSyncedAtMs,
     )
 }
 
@@ -975,7 +1035,8 @@ private fun computeMonotonicSyncedAt(
     if (latest == null) return nowMs
     val changed = latest.chaptersJson != encodedChapters ||
         latest.title != resolvedTitle ||
-        latest.teacher != resolvedTeacher
+        latest.teacher != resolvedTeacher ||
+        latest.progressSyncedAtMs == 0L
     return if (changed) maxOf(latest.syncedAtMs + 1L, nowMs) else maxOf(latest.syncedAtMs, nowMs)
 }
 
@@ -984,10 +1045,12 @@ private fun mergeSyncedCourseSnapshots(
     courses: List<CxCourse>,
     existingByKey: Map<String, StudyCourseSnapshotEntity>,
     nowMs: Long,
-): List<StudyCourseSnapshotEntity> = courses.map { course ->
+): List<StudyCourseSnapshotEntity> = courses.mapIndexed { index, course ->
     val existing = existingByKey["${course.courseId}_${course.classId}"]
     val resolvedTitle = course.title.ifBlank { existing?.title.orEmpty() }
-    val resolvedTeacher = course.teacher.ifBlank { existing?.teacher.orEmpty() }
+    val resolvedTeacher = StudyCourseOrdering.sanitizeTeacher(
+        StudyCourseOrdering.sanitizeTeacher(course.teacher).ifBlank { existing?.teacher.orEmpty() },
+    )
     val resolvedCover = course.coverUrl.ifBlank { existing?.coverUrl.orEmpty() }
     val resolvedState = course.platformState.ifBlank { "active" }
     val changed = existing != null &&
@@ -998,6 +1061,7 @@ private fun mergeSyncedCourseSnapshots(
             resolvedTeacher,
             resolvedCover,
             resolvedState,
+            index,
         )
     val syncedAt = when {
         existing == null -> nowMs
@@ -1018,6 +1082,8 @@ private fun mergeSyncedCourseSnapshots(
         totalTaskPoints = existing?.totalTaskPoints ?: 0,
         passedTaskPoints = existing?.passedTaskPoints ?: 0,
         syncedAtMs = syncedAt,
+        sortOrder = index,
+        progressSyncedAtMs = existing?.progressSyncedAtMs ?: 0L,
     )
 }
 
@@ -1028,11 +1094,13 @@ private fun hasCourseMetadataChanged(
     teacher: String,
     coverUrl: String,
     platformState: String,
+    sortOrder: Int,
 ): Boolean = existing.cpi != cpi ||
     existing.title != title ||
     existing.teacher != teacher ||
     existing.coverUrl != coverUrl ||
-    existing.platformState != platformState
+    existing.platformState != platformState ||
+    existing.sortOrder != sortOrder
 
 private fun buildChaoxingPacingConfig(settings: StudyRuntimeSettings): CxPacingConfig {
     val intervalMs = settings.requestIntervalMs.coerceAtLeast(1L)

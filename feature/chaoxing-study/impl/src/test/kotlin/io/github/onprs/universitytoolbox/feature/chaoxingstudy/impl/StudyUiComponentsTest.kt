@@ -225,6 +225,45 @@ class StudyUiComponentsTest {
     }
 
     @Test
+    fun `courseDetailBody displays overall progress cleanly even with very long teacher list`() {
+        val longTeacher = "刘维慧 杜莹莹 于阳 孙二平 张进娟 宋红岩 张晓 张少梅 孟丽华 马寒露 李忠丽 贾正茂"
+        val expectedProgress = context.getString(R.string.chaoxing_study_course_overall_progress, 1, 2, 50)
+        composeTestRule.setContent {
+            UniversityToolboxTheme {
+                CourseDetailBody(
+                    state = CourseDetailUiState(
+                        courseName = "大学物理实验",
+                        teacher = longTeacher,
+                        isDiscovering = false,
+                        hasSyncedChapters = true,
+                        chapters = listOf(
+                            CxChapter(
+                                chapterId = "ch1",
+                                number = "1.1",
+                                title = "绪论",
+                                sortOrder = 1,
+                                attachments = listOf(
+                                    CxAttachment(0, "o1", "j1", "video", "视频", passed = true),
+                                    CxAttachment(0, "o2", "j2", "document", "课件", passed = false),
+                                ),
+                            ),
+                        ),
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                    onDiscover = {},
+                    onSelectAll = {},
+                    onClearSelection = {},
+                    onToggleChapter = {},
+                    onToggleKind = {},
+                    onSubmitModeChange = {},
+                )
+            }
+        }
+        composeTestRule.onNodeWithText(expectedProgress).assertIsDisplayed()
+        composeTestRule.onNodeWithText(longTeacher).assertIsDisplayed()
+    }
+
+    @Test
     fun `runtimeSettingsCard reset restores unsaved slider and mode even when persisted settings equal defaults`() {
         val defaults = StudyRuntimeSettings()
         var resetClicks = 0

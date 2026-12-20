@@ -4,22 +4,22 @@
   "androidApi": 26,
   "tags": ["secretfont_external"],
   "upstreams": {
-    "chaoxing": "v0.2.0",
+    "chaoxing": "v0.2.1",
     "tiku": "v0.2.0",
     "pocketuni": "v0.2.0"
   },
   "libraries": {
     "arm64-v8a": {
       "file": "src/main/jniLibs/arm64-v8a/libbyebyeocs_core.so",
-      "sha256": "85ea55cca95b936d37ff809dee0d29ddab02612c92d0f480e141b0b28e8ac33f"
+      "sha256": "5ed60ba448d5fe2970ef271400a6a56c920d571af65cb1e0914255ae6954ae30"
     },
     "armeabi-v7a": {
       "file": "src/main/jniLibs/armeabi-v7a/libbyebyeocs_core.so",
-      "sha256": "24a18817cc92bc0ad4c362a7819f42d4746f80b2bc2d6b96a049eebfba56105a"
+      "sha256": "07168e2cbaebbab85f9fbb49ab8ec69e6c523f2c53718e8c6eea9e04651a61aa"
     },
     "x86_64": {
       "file": "src/main/jniLibs/x86_64/libbyebyeocs_core.so",
-      "sha256": "13963b8893d2d6e5a880ac07a53f58647cf29ad09e8abe8e37934eb2b635a72f"
+      "sha256": "e5fa3c335eba8f86cf1cfec2414ce338bd3f5d33e63c2a86e127b327e9d9d76a"
     }
   }
 }

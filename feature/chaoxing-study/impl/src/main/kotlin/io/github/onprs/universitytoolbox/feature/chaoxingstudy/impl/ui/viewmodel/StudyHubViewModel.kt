@@ -18,6 +18,7 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.StudyNativeErrorCodec
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyCourseSnapshotEntity
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPlanEntity
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.StudyCourseOrdering
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.StudyPlanCoordinator
 import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
@@ -55,7 +56,6 @@ data class StudyHubUiState(
     val searchQuery: String = "",
     val isSyncingCourses: Boolean = false,
     val syncingProgressCourseKeys: Set<StudyCourseKey> = emptySet(),
-    val syncedProgressCourseKeys: Set<StudyCourseKey> = emptySet(),
     val statusMessage: String? = null,
 ) {
     val selectedAccount: ChaoxingSharedAccount?
@@ -67,7 +67,7 @@ data class StudyHubUiState(
             if (q.isEmpty()) return courses
             return courses.filter { course ->
                 course.title.contains(q, ignoreCase = true) ||
-                    course.teacher.contains(q, ignoreCase = true)
+                    StudyCourseOrdering.sanitizeTeacher(course.teacher).contains(q, ignoreCase = true)
             }
         }
 
@@ -161,14 +161,12 @@ class StudyHubViewModel @Inject constructor(
         searchQuery,
         isSyncingCourses,
         syncingProgressCourseKeys,
-        syncedProgressCourseKeys,
         statusMessage,
-    ) { query, syncing, progressKeys, syncedKeys, message ->
+    ) { query, syncing, progressKeys, message ->
         SyncOverlay(
             searchQuery = query,
             isSyncingCourses = syncing,
             syncingProgressCourseKeys = progressKeys,
-            syncedProgressCourseKeys = syncedKeys,
             statusMessage = message,
         )
     }
@@ -184,12 +182,13 @@ class StudyHubViewModel @Inject constructor(
         } else {
             emptyList()
         }
+        val sortedCourses = StudyCourseOrdering.sortCourses(base.courses)
         base.copy(
+            courses = sortedCourses,
             plans = isolatedPlans,
             searchQuery = overlay.searchQuery,
             isSyncingCourses = overlay.isSyncingCourses,
             syncingProgressCourseKeys = overlay.syncingProgressCourseKeys,
-            syncedProgressCourseKeys = overlay.syncedProgressCourseKeys,
             statusMessage = overlay.statusMessage,
         )
     }.stateIn(
@@ -440,10 +439,10 @@ class StudyHubViewModel @Inject constructor(
     private fun hasSyncedCourseProgress(
         course: StudyCourseSnapshotEntity,
         refreshedThisSession: Set<StudyCourseKey>,
-    ): Boolean = StudyHubUiState.courseKey(course) in refreshedThisSession ||
-        course.totalTaskPoints > 0 ||
-        course.platformModifiedAt > 0L ||
-        (course.chaptersJson.isNotBlank() && course.chaptersJson != "[]")
+    ): Boolean = StudyCourseOrdering.hasSyncedProgress(
+        course = course,
+        refreshedThisSession = StudyHubUiState.courseKey(course) in refreshedThisSession,
+    )
 
     private fun shouldAbortProgressBatch(error: DomainError): Boolean {
         if (error is DomainError.Unauthorized || error is DomainError.Unsupported) return true
@@ -508,7 +507,6 @@ class StudyHubViewModel @Inject constructor(
         val searchQuery: String,
         val isSyncingCourses: Boolean,
         val syncingProgressCourseKeys: Set<StudyCourseKey>,
-        val syncedProgressCourseKeys: Set<StudyCourseKey>,
         val statusMessage: String?,
     )
 

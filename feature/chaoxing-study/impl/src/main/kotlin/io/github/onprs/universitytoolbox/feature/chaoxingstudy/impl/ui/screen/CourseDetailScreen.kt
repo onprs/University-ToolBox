@@ -315,31 +315,26 @@ private fun CourseProgressSummaryCard(passedTaskPoints: Int, totalTaskPoints: In
                 .padding(ToolboxSpacing.medium),
             verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
         ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
+            Text(
+                text = stringResource(
+                    R.string.chaoxing_study_course_overall_progress,
+                    passed,
+                    totalTaskPoints,
+                    percent,
+                ),
+                style = MaterialTheme.typography.titleSmall,
+                color = barColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (teacher.isNotBlank()) {
                 Text(
-                    text = stringResource(
-                        R.string.chaoxing_study_course_overall_progress,
-                        passed,
-                        totalTaskPoints,
-                        percent,
-                    ),
-                    style = MaterialTheme.typography.titleSmall,
-                    color = barColor,
-                    modifier = Modifier.weight(1f),
+                    text = teacher,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                 )
-                if (teacher.isNotBlank()) {
-                    Text(
-                        text = teacher,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
             }
             ToolboxLinearProgressBar(progress = progress, color = barColor)
         }

@@ -73,6 +73,7 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.R
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyCourseSnapshotEntity
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPlanEntity
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPlanStatus
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.StudyCourseOrdering
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.ui.viewmodel.StudyHubUiState
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.ui.viewmodel.StudyHubViewModel
 
@@ -335,7 +336,6 @@ private fun StudyHubList(
                 CourseSnapshotCard(
                     course = course,
                     isSyncingProgress = key in state.syncingProgressCourseKeys,
-                    isProgressSynced = key in state.syncedProgressCourseKeys,
                     onClick = { onOpenCourse(course) },
                 )
             }
@@ -454,13 +454,11 @@ private fun StudyPlanCard(
 }
 
 @Composable
-private fun CourseSnapshotCard(
-    course: StudyCourseSnapshotEntity,
-    isSyncingProgress: Boolean,
-    isProgressSynced: Boolean,
-    onClick: () -> Unit,
-) {
-    val isCompleted = course.totalTaskPoints > 0 && course.passedTaskPoints >= course.totalTaskPoints
+private fun CourseSnapshotCard(course: StudyCourseSnapshotEntity, isSyncingProgress: Boolean, onClick: () -> Unit) {
+    val isClosed = course.platformState == StudyCourseOrdering.STATE_CLOSED
+    val pendingPoints = StudyCourseOrdering.pendingTaskPointCount(course)
+    val isCompleted = StudyCourseOrdering.isCompleted(course)
+    val displayTeacher = StudyCourseOrdering.sanitizeTeacher(course.teacher)
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -500,9 +498,9 @@ private fun CourseSnapshotCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
-                    if (course.teacher.isNotBlank()) {
+                    if (displayTeacher.isNotBlank()) {
                         Text(
-                            text = course.teacher,
+                            text = displayTeacher,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
@@ -510,39 +508,46 @@ private fun CourseSnapshotCard(
                         )
                     }
                 }
-                when {
-                    course.platformState == "closed" -> ToolboxStatusBadge(
-                        text = stringResource(R.string.chaoxing_study_hub_course_closed),
-                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    isCompleted -> ToolboxStatusBadge(
-                        text = stringResource(R.string.chaoxing_study_hub_course_completed),
-                        containerColor = ToolboxTheme.extendedColors.successContainer,
-                        contentColor = ToolboxTheme.extendedColors.onSuccessContainer,
-                    )
-                }
+                CourseStatusBadge(
+                    isClosed = isClosed,
+                    pendingPoints = pendingPoints,
+                    isCompleted = isCompleted,
+                )
             }
             CourseProgressSection(
                 course = course,
                 isSyncingProgress = isSyncingProgress,
-                isProgressSynced = isProgressSynced,
             )
         }
     }
 }
 
 @Composable
-private fun CourseProgressSection(
-    course: StudyCourseSnapshotEntity,
-    isSyncingProgress: Boolean,
-    isProgressSynced: Boolean,
-) {
-    val hasSyncedDetail = isProgressSynced ||
-        course.totalTaskPoints > 0 ||
-        course.platformModifiedAt > 0L ||
-        (course.chaptersJson.isNotBlank() && course.chaptersJson != "[]")
+private fun CourseStatusBadge(isClosed: Boolean, pendingPoints: Int, isCompleted: Boolean) {
+    when {
+        isClosed -> ToolboxStatusBadge(
+            text = stringResource(R.string.chaoxing_study_hub_course_closed),
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        pendingPoints > 0 -> ToolboxStatusBadge(
+            text = stringResource(R.string.chaoxing_study_course_chapter_pending, pendingPoints),
+            containerColor = MaterialTheme.colorScheme.primaryContainer,
+            contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+        )
+
+        isCompleted -> ToolboxStatusBadge(
+            text = stringResource(R.string.chaoxing_study_hub_course_completed),
+            containerColor = ToolboxTheme.extendedColors.successContainer,
+            contentColor = ToolboxTheme.extendedColors.onSuccessContainer,
+        )
+    }
+}
+
+@Composable
+private fun CourseProgressSection(course: StudyCourseSnapshotEntity, isSyncingProgress: Boolean) {
+    val hasSyncedDetail = StudyCourseOrdering.hasSyncedProgress(course = course)
     when {
         course.totalTaskPoints > 0 -> {
             val passed = course.passedTaskPoints.coerceIn(0, course.totalTaskPoints)
@@ -577,6 +582,23 @@ private fun CourseProgressSection(
             }
         }
 
+        hasSyncedDetail -> {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(R.string.chaoxing_study_hub_course_no_tasks),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (isSyncingProgress) {
+                    CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                }
+            }
+        }
+
         isSyncingProgress -> {
             Column(verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall)) {
                 ToolboxLinearProgressBar()
@@ -586,14 +608,6 @@ private fun CourseProgressSection(
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-
-        hasSyncedDetail -> {
-            Text(
-                text = stringResource(R.string.chaoxing_study_hub_course_no_tasks),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
         }
     }
 }

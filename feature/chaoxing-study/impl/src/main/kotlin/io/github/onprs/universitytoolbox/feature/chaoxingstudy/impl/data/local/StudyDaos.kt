@@ -45,10 +45,34 @@ interface StudyPlanDao {
 
 @Dao
 interface StudySnapshotDao {
-    @Query("SELECT * FROM study_course_snapshots WHERE accountId = :accountId ORDER BY title ASC")
+    @Query(
+        "SELECT * FROM study_course_snapshots WHERE accountId = :accountId " +
+            "ORDER BY " +
+            "CASE " +
+            "WHEN platformState = 'closed' THEN 4 " +
+            "WHEN totalTaskPoints > 0 AND passedTaskPoints < totalTaskPoints THEN 0 " +
+            "WHEN totalTaskPoints > 0 AND passedTaskPoints >= totalTaskPoints THEN 2 " +
+            "WHEN progressSyncedAtMs > 0 OR platformModifiedAt > 0 " +
+            "OR (chaptersJson != '' AND chaptersJson != '[]') THEN 3 " +
+            "ELSE 1 " +
+            "END ASC, " +
+            "sortOrder ASC, CAST(courseId AS INTEGER) DESC, title ASC, courseId ASC, clazzId ASC",
+    )
     fun observeByAccount(accountId: String): Flow<List<StudyCourseSnapshotEntity>>
 
-    @Query("SELECT * FROM study_course_snapshots WHERE accountId = :accountId ORDER BY title ASC")
+    @Query(
+        "SELECT * FROM study_course_snapshots WHERE accountId = :accountId " +
+            "ORDER BY " +
+            "CASE " +
+            "WHEN platformState = 'closed' THEN 4 " +
+            "WHEN totalTaskPoints > 0 AND passedTaskPoints < totalTaskPoints THEN 0 " +
+            "WHEN totalTaskPoints > 0 AND passedTaskPoints >= totalTaskPoints THEN 2 " +
+            "WHEN progressSyncedAtMs > 0 OR platformModifiedAt > 0 " +
+            "OR (chaptersJson != '' AND chaptersJson != '[]') THEN 3 " +
+            "ELSE 1 " +
+            "END ASC, " +
+            "sortOrder ASC, CAST(courseId AS INTEGER) DESC, title ASC, courseId ASC, clazzId ASC",
+    )
     suspend fun getByAccount(accountId: String): List<StudyCourseSnapshotEntity>
 
     @Query(

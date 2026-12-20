@@ -15,6 +15,7 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyCourseSnapshotEntity
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.StudyPreferencesRepository
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.WorkSubmitMode
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.StudyCourseOrdering
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.StudyPlanCoordinator
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -148,11 +149,14 @@ class CourseDetailViewModel @AssistedInject constructor(
         } else {
             snapshot?.title?.ifBlank { navKey.courseName } ?: navKey.courseName
         }
-        val effectiveTeacher = if (usePending && pending != null) {
-            pending.snapshot.teacher.ifBlank { snapshot?.teacher.orEmpty() }
-        } else {
-            snapshot?.teacher.orEmpty()
-        }
+        val effectiveTeacher = StudyCourseOrdering.sanitizeTeacher(
+            if (usePending && pending != null) {
+                StudyCourseOrdering.sanitizeTeacher(pending.snapshot.teacher)
+                    .ifBlank { snapshot?.teacher.orEmpty() }
+            } else {
+                snapshot?.teacher.orEmpty()
+            },
+        )
         val selectableIds = effectiveChapters
             .filterNot { it.isGroup || it.closed }
             .map { it.chapterId }
@@ -343,7 +347,10 @@ class CourseDetailViewModel @AssistedInject constructor(
                     workSubmitMode = state.workSubmitMode,
                 )
                 when (result) {
-                    is AppResult.Success -> onPlanCreated(result.data.planId)
+                    is AppResult.Success -> {
+                        selectionState.value = ChapterSelectionState()
+                        onPlanCreated(result.data.planId)
+                    }
                     is AppResult.Failure -> {
                         val detail = StudyNativeErrorCodec.decode(result.error.message).detail
                         syncState.update { it.copy(statusMessage = detail) }

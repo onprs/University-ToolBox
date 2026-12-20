@@ -2,6 +2,8 @@ package io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local
 
 import androidx.room.Database
 import androidx.room.RoomDatabase
+import androidx.room.migration.Migration
+import androidx.sqlite.db.SupportSQLiteDatabase
 
 /**
  * 学习通课程学习与 AI 题库自治 Room 数据库，独立导出 Schema 至 `feature/chaoxing-study/impl/schemas`。
@@ -24,7 +26,7 @@ import androidx.room.RoomDatabase
         TikuQueryFactEntity::class,
         TikuModelTestEntity::class,
     ],
-    version = 1,
+    version = 2,
     exportSchema = true,
 )
 abstract class ChaoxingStudyDatabase : RoomDatabase() {
@@ -50,5 +52,25 @@ abstract class ChaoxingStudyDatabase : RoomDatabase() {
 
     companion object {
         const val DATABASE_NAME = "chaoxing_study.db"
+
+        val MIGRATION_1_2: Migration = object : Migration(1, 2) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "ALTER TABLE `study_course_snapshots` ADD COLUMN `sortOrder` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    "ALTER TABLE `study_course_snapshots` ADD COLUMN `progressSyncedAtMs` INTEGER NOT NULL DEFAULT 0",
+                )
+                db.execSQL(
+                    """
+                    UPDATE `study_course_snapshots`
+                    SET `progressSyncedAtMs` = `syncedAtMs`
+                    WHERE `totalTaskPoints` > 0
+                       OR `platformModifiedAt` > 0
+                       OR (`chaptersJson` != '' AND `chaptersJson` != '[]')
+                    """.trimIndent(),
+                )
+            }
+        }
     }
 }

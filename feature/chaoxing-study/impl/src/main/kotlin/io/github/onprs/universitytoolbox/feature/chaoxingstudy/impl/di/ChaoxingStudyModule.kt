@@ -65,7 +65,7 @@ abstract class ChaoxingStudyModule {
                 context = context,
                 klass = ChaoxingStudyDatabase::class.java,
                 name = ChaoxingStudyDatabase.DATABASE_NAME,
-            ).build()
+            ).addMigrations(ChaoxingStudyDatabase.MIGRATION_1_2).build()
 
         @Provides
         fun providePlanDao(db: ChaoxingStudyDatabase): StudyPlanDao = db.planDao()

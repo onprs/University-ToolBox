@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -187,5 +188,203 @@ func TestContextCancellationTriggersHostHttpCancel(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("executeHostHTTPWithContext 取消后未及时返回")
+	}
+}
+
+func TestChaoxingUpstreamCompletionAndTeacherSanitization(t *testing.T) {
+	globalHooks.setTransport(
+		func(channel, hopID string, reqJSON []byte) ([]byte, error) {
+			var req cxprotocol.HTTPRequest
+			if err := json.Unmarshal(reqJSON, &req); err != nil {
+				return nil, err
+			}
+			var body string
+			switch {
+			case strings.Contains(req.URL, "courselistdata"):
+				body = `<html><body>
+					<div class="course">
+						<a href="https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stucoursemiddle?courseid=101&clazzid=202&cpi=303">
+							<span class="course-name" title="面向对象程序设计">面向对象程序设计</span>
+						</a>
+						<p class="color3" title="null">null</p>
+						<p class="color3">开课时间：2026-09-01</p>
+					</div>
+					<div class="course">
+						<a href="https://mooc2-ans.chaoxing.com/mooc2-ans/mycourse/stucoursemiddle?courseid=102&clazzid=203&cpi=303">
+							<span class="course-name" title="习概论">习概论</span>
+						</a>
+						<p class="color3" title="王老师">王老师</p>
+					</div>
+				</body></html>`
+			case strings.Contains(req.URL, "studentcourse"):
+				body = `<html><body>
+					<input id="courseId" value="102"/><input id="clazzId" value="203"/><input id="cpi" value="303"/>
+					<div class="catalog_level"><ul>
+						<li class="chapter_unit">
+							<div class="chapter_item" id="cur5001" onclick="toOld('102','5001','203',0)" title="混合任务点章">
+								<div class="catalog_name"><span class="catalog_sbar">1.1</span> 混合任务点章</div>
+								<span class="catalog_points_yi">2</span>
+							</div>
+						</li>
+						<li class="chapter_unit">
+							<div class="chapter_item" id="cur5002" onclick="toOld('102','5002','203',0)" title="目录已完成章">
+								<div class="catalog_name"><span class="catalog_sbar">1.2</span> 目录已完成章</div>
+								<div class="catalog_task"><div class="catalog_state icon_yiwanc"><span class="bntHoverTips">已完成</span></div></div>
+							</div>
+						</li>
+					</ul></div>
+				</body></html>`
+			case strings.Contains(req.URL, "studyAjax"):
+				chapterID := "5001"
+				if parsed, err := url.Parse(req.URL); err == nil && parsed.Query().Get("chapterId") != "" {
+					chapterID = parsed.Query().Get("chapterId")
+				}
+				body = `<html><body><input id="cardcount" value="0"/><iframe src="/knowledge/cards?clazzid=203&courseid=102&knowledgeid=` + chapterID + `&num=0&cpi=303"></iframe></body></html>`
+			case strings.Contains(req.URL, "/knowledge/cards") && strings.Contains(req.URL, "knowledgeid=5001"):
+				body = `<html><body><script>mArg = {
+					"control":true,
+					"ut":"s",
+					"defaults":{"lastmodifytime":1764123456000,"courseid":"102","clazzId":"203","knowledgeid":"5001","cpi":"303","ktoken":"kt1"},
+					"attachments":[
+						{"type":"document","jobid":"doc-job-done","jtoken":"t1","property":{"objectid":"doc-obj-done","jobid":"doc-job-done","name":"明白纸.docx"}},
+						{"type":"document","job":true,"jobid":"doc-job-pend","jtoken":"t2","property":{"objectid":"doc-obj-pend","jobid":"doc-job-pend","name":"方案.pdf"}},
+						{"type":"workid","jobid":"work-done-1","property":{"jobid":"work-done-1","title":"已完成测验"}},
+						{"type":"workid","job":true,"jobid":"work-pend-1","enc":"workenc","property":{"jobid":"work-pend-1","title":"待批阅测验"}}
+					]
+				};</script></body></html>`
+			case strings.Contains(req.URL, "/knowledge/cards") && strings.Contains(req.URL, "knowledgeid=5002"):
+				body = `<html><body><script>mArg = {
+					"defaults":{"lastmodifytime":1764123456000,"courseid":"102","clazzId":"203","knowledgeid":"5002","cpi":"303"},
+					"attachments":[
+						{"type":"document","jobid":"cat-doc-job","property":{"objectid":"cat-doc-obj","name":"目录推导文档"}},
+						{"type":"workid","jobid":"cat-work-job","property":{"title":"目录推导测验"}},
+						{"type":"document","objectId":"cat-plain-obj","property":{"name":"普通参考资料"}}
+					]
+				};</script></body></html>`
+			case strings.Contains(req.URL, "/api/work"):
+				body = `<html><body><div class="TiMu singleQuesId" data="110001"><div class="Zy_TItle">1. 测验题</div></div><div>本次成绩 95 分 我的答案 A 正确答案 A</div></body></html>`
+			default:
+				return json.Marshal(cxprotocol.HTTPResponse{
+					StatusCode: http.StatusNotFound,
+					FinalURL:   req.URL,
+					Body:       []byte("not found"),
+				})
+			}
+			return json.Marshal(cxprotocol.HTTPResponse{
+				StatusCode: http.StatusOK,
+				FinalURL:   req.URL,
+				Headers:    map[string][]string{"Content-Type": {"text/html;charset=UTF-8"}},
+				Body:       []byte(body),
+			})
+		},
+		nil,
+	)
+	defer globalHooks.setTransport(nil, nil)
+
+	createRaw := coreCxCreateEngine([]byte(`{"capabilities":{"allow_read":true}}`))
+	var created struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Handle int64 `json:"handle"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(createRaw, &created); err != nil || !created.OK {
+		t.Fatalf("创建引擎失败: %s", string(createRaw))
+	}
+	handle := created.Data.Handle
+	defer coreCxCloseEngine(handle)
+
+	sessionJSON := `{"cookies":[{"name":"UID","value":"12345","domain":".chaoxing.com","path":"/"}],"user_agent":"TestUA","authorized_by_user":true}`
+
+	// 1. 验证上游 course.list 清洗 "null" 占位教师名，且不误读后续开课时间文本。
+	listRaw := coreCxInvoke(handle, "c-list", "course.list", []byte(`{"session":`+sessionJSON+`}`))
+	var listResp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Courses []cxprotocol.Course `json:"courses"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(listRaw, &listResp); err != nil || !listResp.OK || len(listResp.Data.Courses) != 2 {
+		t.Fatalf("course.list 异常: %s", string(listRaw))
+	}
+	if listResp.Data.Courses[0].Teacher != "" {
+		t.Fatalf("字面量 null 教师名应清洗为空串且不误读开课时间，实际=%q", listResp.Data.Courses[0].Teacher)
+	}
+	if listResp.Data.Courses[1].Teacher != "王老师" {
+		t.Fatalf("正常教师名不应被修改，实际=%q", listResp.Data.Courses[1].Teacher)
+	}
+
+	// 2. 验证上游 course.discover 同时支持卡片 job/control 解析与目录 icon_yiwanc 推导。
+	discoverParams := `{"session":` + sessionJSON + `,"course":{"course_id":"102","class_id":"203","cpi":"303"}}`
+	discRaw := coreCxInvoke(handle, "c-disc", "course.discover", []byte(discoverParams))
+	var discResp struct {
+		OK   bool `json:"ok"`
+		Data struct {
+			Chapters []cxprotocol.Chapter `json:"chapters"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(discRaw, &discResp); err != nil || !discResp.OK || len(discResp.Data.Chapters) != 2 {
+		t.Fatalf("course.discover 失败: %s", string(discRaw))
+	}
+
+	assertAttachment := func(atts []cxprotocol.Attachment, objID string, wantPassed, wantKnown bool) {
+		t.Helper()
+		for _, att := range atts {
+			if att.ObjectID == objID {
+				if att.Passed != wantPassed || att.PassedKnown != wantKnown {
+					t.Fatalf("附件 %s 状态不符: got=(passed=%v, known=%v) want=(passed=%v, known=%v)",
+						objID, att.Passed, att.PassedKnown, wantPassed, wantKnown)
+				}
+				return
+			}
+		}
+		t.Fatalf("未找到附件 %s", objID)
+	}
+
+	ch1Atts := discResp.Data.Chapters[0].Attachments
+	assertAttachment(ch1Atts, "doc-obj-done", true, true)
+	assertAttachment(ch1Atts, "doc-obj-pend", false, true)
+	assertAttachment(ch1Atts, "work-done-1", true, true)
+	assertAttachment(ch1Atts, "work-pend-1", false, false)
+
+	ch2Atts := discResp.Data.Chapters[1].Attachments
+	assertAttachment(ch2Atts, "cat-doc-obj", true, true)
+	assertAttachment(ch2Atts, "cat-work-job", true, true)
+	assertAttachment(ch2Atts, "cat-plain-obj", false, false)
+
+	// 3. 验证上游 task.check：已完成文档、未完成文档、省略 task_point_id 的测验核验、目录已完成推导。
+	checkTask := func(callID, taskJSON string) cxprotocol.TaskCheck {
+		t.Helper()
+		raw := coreCxInvoke(handle, callID, "task.check", []byte(`{"session":`+sessionJSON+`,"task":`+taskJSON+`}`))
+		var resp struct {
+			OK   bool `json:"ok"`
+			Data struct {
+				Check cxprotocol.TaskCheck `json:"check"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &resp); err != nil || !resp.OK {
+			t.Fatalf("task.check(%s) 失败: %s", callID, string(raw))
+		}
+		return resp.Data.Check
+	}
+
+	doneDoc := checkTask("c-doc-done", `{"card_index":0,"course":{"course_id":"102","class_id":"203","cpi":"303"},"chapter_id":"5001","object_id":"doc-obj-done","task_point_id":"doc-job-done"}`)
+	if doneDoc.Status != cxprotocol.CheckConfirmed || !doneDoc.Passed {
+		t.Fatalf("已完成文档 task.check 预期 confirmed/passed=true，实际=%+v", doneDoc)
+	}
+
+	pendDoc := checkTask("c-doc-pend", `{"card_index":0,"course":{"course_id":"102","class_id":"203","cpi":"303"},"chapter_id":"5001","object_id":"doc-obj-pend","task_point_id":"doc-job-pend"}`)
+	if pendDoc.Status != cxprotocol.CheckUnconfirmed || pendDoc.Passed {
+		t.Fatalf("未完成文档 task.check 预期 unconfirmed/passed=false，实际=%+v", pendDoc)
+	}
+
+	quizCheck := checkTask("c-quiz", `{"card_index":0,"course":{"course_id":"102","class_id":"203","cpi":"303"},"chapter_id":"5001","object_id":"work-pend-1"}`)
+	if quizCheck.Status != cxprotocol.CheckConfirmed || !quizCheck.Passed || quizCheck.Source != "chaoxing.work" {
+		t.Fatalf("省略 task_point_id 的已提交测验 task.check 预期 chaoxing.work/confirmed，实际=%+v", quizCheck)
+	}
+
+	catDoc := checkTask("c-cat-doc", `{"card_index":0,"course":{"course_id":"102","class_id":"203","cpi":"303"},"chapter_id":"5002","object_id":"cat-doc-obj","task_point_id":"cat-doc-job"}`)
+	if catDoc.Status != cxprotocol.CheckConfirmed || !catDoc.Passed {
+		t.Fatalf("无 control 文档经目录 icon_yiwanc 推导 task.check 预期 confirmed/passed=true，实际=%+v", catDoc)
 	}
 }
