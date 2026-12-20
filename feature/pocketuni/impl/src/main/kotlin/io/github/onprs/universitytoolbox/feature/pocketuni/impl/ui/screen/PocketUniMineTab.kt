@@ -2,8 +2,9 @@ package io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.screen
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
@@ -20,7 +21,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.style.TextOverflow
-import io.github.onprs.universitytoolbox.core.designsystem.component.ToolboxStatusBadge
 import io.github.onprs.universitytoolbox.core.designsystem.theme.ToolboxSpacing
 import io.github.onprs.universitytoolbox.core.ui.EmptyStateView
 import io.github.onprs.universitytoolbox.core.ui.ErrorStateView
@@ -28,6 +28,7 @@ import io.github.onprs.universitytoolbox.core.ui.LoadingStateView
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.R
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuMyActivityDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.components.PocketUniActivityCard
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.components.PocketUniRewardBadges
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.PocketUniHomeUiState
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.PocketUniMineCategory
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.asString
@@ -99,6 +100,7 @@ private fun MineCategoryList(
     onOpenActivity: (Long, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val categoryOrder = state.creditCategoryOrder
     LazyColumn(
         modifier = modifier,
         contentPadding = PaddingValues(ToolboxSpacing.medium),
@@ -108,6 +110,9 @@ private fun MineCategoryList(
             itemsIndexed(state.myActivities, key = { idx, item -> "my_${idx}_${item.id}" }) { _, item ->
                 MyActivityCard(
                     item = item,
+                    categoryLabel = state.activityCategories[item.id]?.displayLabel.orEmpty(),
+                    categoryOrder = categoryOrder,
+                    creditUnit = state.creditUnit,
                     onClick = { onOpenActivity(item.id, item.name) },
                 )
             }
@@ -115,6 +120,9 @@ private fun MineCategoryList(
             itemsIndexed(state.mineGenericItems, key = { idx, item -> "mine_${idx}_${item.id}" }) { _, item ->
                 PocketUniActivityCard(
                     item = item,
+                    categoryLabel = state.activityCategories[item.id]?.displayLabel.orEmpty(),
+                    categoryOrder = categoryOrder,
+                    creditUnit = state.creditUnit,
                     onClick = { onOpenActivity(item.id, item.name) },
                 )
             }
@@ -141,8 +149,15 @@ private fun MineCategoryList(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MyActivityCard(item: PuMyActivityDto, onClick: () -> Unit) {
+private fun MyActivityCard(
+    item: PuMyActivityDto,
+    categoryLabel: String,
+    categoryOrder: List<String>,
+    creditUnit: String,
+    onClick: () -> Unit,
+) {
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -157,23 +172,26 @@ private fun MyActivityCard(item: PuMyActivityDto, onClick: () -> Unit) {
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
-                if (item.credit > 0.0) {
-                    ToolboxStatusBadge(
-                        text = stringResource(R.string.pocketuni_credit_badge, item.credit),
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                }
-                if (item.address.isNotBlank()) {
-                    Text(
-                        text = item.address,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
+                verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall),
+            ) {
+                PocketUniRewardBadges(
+                    credit = item.credit,
+                    puAmount = item.puAmount,
+                    creditUnit = creditUnit,
+                    categoryLabel = categoryLabel,
+                    categoryOrder = categoryOrder,
+                )
+            }
+            if (item.address.isNotBlank()) {
+                Text(
+                    text = item.address,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
             }
             val timeRange = listOf(item.startTime, item.endTime).filter { it.isNotBlank() }.joinToString(" ~ ")
             if (timeRange.isNotBlank()) {

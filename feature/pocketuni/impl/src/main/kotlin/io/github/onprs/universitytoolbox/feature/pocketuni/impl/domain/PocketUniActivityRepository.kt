@@ -20,8 +20,14 @@ import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuMa
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuMyActivityListResultDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuNativeCallResult
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuOperationResultDto
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
@@ -50,6 +56,11 @@ class PocketUniActivityRepository @Inject constructor(
     private val gateway: PocketUniNativeGateway,
     private val accountRepository: PocketUniAccountRepository,
 ) {
+    val categoryCache: PocketUniActivityCategoryCache = accountRepository.categoryCache
+    private val inFlightEnrichKeys = ConcurrentHashMap.newKeySet<Pair<String, Long>>()
+
+    suspend fun getCreditName(accountId: String): String = accountRepository.getCreditName(accountId)
+
     suspend fun listActivities(accountId: String, query: PuActivityListQueryDto): AppResult<PuActivityListResultDto> =
         accountRepository.executeAuthenticated(accountId) { account ->
             val payload = gateway.json.encodeToJsonElement(query)
@@ -67,15 +78,84 @@ class PocketUniActivityRepository @Inject constructor(
             )
             when (res) {
                 is AppResult.Failure -> res
-                is AppResult.Success -> AppResult.Success(res.data.list)
+                is AppResult.Success -> {
+                    categoryCache.recordFilterGroups(accountId, res.data.list)
+                    AppResult.Success(res.data.list)
+                }
             }
         }
 
     suspend fun getActivityDetail(accountId: String, activityId: Long): AppResult<PuActivityDetailDto> =
         accountRepository.executeAuthenticated(accountId) { account ->
             val payload = buildJsonObject { put("activityId", activityId) }
-            gateway.invokeForAccount(accountId, "activity.get", payload, account.device)
+            val res = gateway.invokeForAccount<PuActivityDetailDto>(accountId, "activity.get", payload, account.device)
+            if (res is AppResult.Success) {
+                val base = res.data.baseInfo
+                val hasVisibleCategory = categoryCache.record(
+                    accountId = accountId,
+                    activityId = activityId,
+                    info = PocketUniActivityCategoryInfo(
+                        categoryId = base.categoryId,
+                        categoryName = base.categoryName.trim(),
+                        subCategoryId = base.subCategoryId,
+                        levelName = base.levelName.trim(),
+                    ),
+                )
+                if (!hasVisibleCategory) {
+                    categoryCache.markProbedEmpty(accountId, activityId)
+                }
+            }
+            res
         }
+
+    /**
+     * 针对列表/学分接口缺失 `categoryName` 的活动，并发受限地补全所属学分类别并写入共享缓存。
+     * 命中缓存、已确认无分类或已在途拉取的活动直接跳过；遇到限流或未授权时立刻中止本轮剩余请求。
+     */
+    suspend fun enrichActivityCategories(
+        accountId: String,
+        activityIds: Collection<Long>,
+        maxBatchSize: Int = MAX_ENRICH_BATCH_SIZE,
+    ) {
+        val snapshot = categoryCache.snapshotForAccount(accountId)
+        val missingIds = activityIds
+            .asSequence()
+            .filter { id ->
+                id > 0L &&
+                    snapshot[id]?.displayLabel.isNullOrBlank() &&
+                    !categoryCache.isProbedEmpty(accountId, id)
+            }
+            .distinct()
+            .take(maxBatchSize.coerceAtLeast(1))
+            .toList()
+        if (missingIds.isEmpty()) return
+
+        val semaphore = Semaphore(ENRICH_CONCURRENCY)
+        val aborted = AtomicBoolean(false)
+        coroutineScope {
+            missingIds.forEach { id ->
+                launch {
+                    val flightKey = accountId to id
+                    if (!inFlightEnrichKeys.add(flightKey)) return@launch
+                    try {
+                        semaphore.withPermit {
+                            if (aborted.get()) return@withPermit
+                            when (val res = getActivityDetail(accountId, id)) {
+                                is AppResult.Success -> Unit
+                                is AppResult.Failure -> {
+                                    if (res.error is DomainError.RateLimited || res.error is DomainError.Unauthorized) {
+                                        aborted.set(true)
+                                    }
+                                }
+                            }
+                        }
+                    } finally {
+                        inFlightEnrichKeys.remove(flightKey)
+                    }
+                }
+            }
+        }
+    }
 
     suspend fun getJoinMaterials(accountId: String, activityId: Long): AppResult<List<PuJoinMaterialFieldDto>> =
         accountRepository.executeAuthenticated(accountId) { account ->
@@ -281,5 +361,7 @@ class PocketUniActivityRepository @Inject constructor(
 
     companion object {
         const val DEFAULT_PAGE_LIMIT = 20
+        private const val ENRICH_CONCURRENCY = 4
+        private const val MAX_ENRICH_BATCH_SIZE = 60
     }
 }

@@ -9,8 +9,10 @@ import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuCr
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuUserHomeStatsDto
 import javax.inject.Inject
 import javax.inject.Singleton
+import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import kotlinx.serialization.json.putJsonArray
 
 /**
  * 第二课堂学分总览、模块构成及活动/成果学分明细仓储。
@@ -58,6 +60,7 @@ class PocketUniCreditRepository @Inject constructor(
         limit: Int = DEFAULT_CREDIT_PAGE_LIMIT,
         puType: Int = 0,
         year: Int = 0,
+        moduleIds: List<Long> = emptyList(),
     ): AppResult<PuCreditActivityHistoryDto> = accountRepository.executeAuthenticated(accountId) { account ->
         val payload = buildJsonObject {
             put("page", page)
@@ -65,6 +68,11 @@ class PocketUniCreditRepository @Inject constructor(
             put("puType", puType)
             put("type", 1)
             if (year > 0) put("year", year)
+            if (moduleIds.isNotEmpty()) {
+                putJsonArray("ids") {
+                    moduleIds.forEach { add(it) }
+                }
+            }
         }
         gateway.invokeForAccount(accountId, "credit.activities", payload, account.device)
     }
@@ -75,6 +83,7 @@ class PocketUniCreditRepository @Inject constructor(
         limit: Int = DEFAULT_CREDIT_PAGE_LIMIT,
         puType: Int = 0,
         year: Int = 0,
+        moduleIds: List<Long> = emptyList(),
     ): AppResult<PuCreditApplyHistoryDto> = accountRepository.executeAuthenticated(accountId) { account ->
         val payload = buildJsonObject {
             put("page", page)
@@ -82,6 +91,11 @@ class PocketUniCreditRepository @Inject constructor(
             put("puType", puType)
             put("type", 1)
             if (year > 0) put("year", year)
+            if (moduleIds.isNotEmpty()) {
+                putJsonArray("ids") {
+                    moduleIds.forEach { add(it) }
+                }
+            }
         }
         gateway.invokeForAccount(accountId, "credit.applies", payload, account.device)
     }

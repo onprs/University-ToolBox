@@ -32,9 +32,15 @@ interface PocketUniAccountDao {
 
     @Query(
         "UPDATE pocketuni_accounts SET encrypted_token = :encryptedToken, token_deadline = :deadline, " +
-            "updated_at_ms = :updatedAtMs WHERE id = :accountId",
+            "device = :device, updated_at_ms = :updatedAtMs WHERE id = :accountId",
     )
-    suspend fun updateToken(accountId: String, encryptedToken: String, deadline: Long, updatedAtMs: Long)
+    suspend fun updateToken(
+        accountId: String,
+        encryptedToken: String,
+        deadline: Long,
+        updatedAtMs: Long,
+        device: String = "pc",
+    )
 
     @Query(
         "UPDATE pocketuni_accounts SET clock_offset_ms = :offsetMs, updated_at_ms = :updatedAtMs " +

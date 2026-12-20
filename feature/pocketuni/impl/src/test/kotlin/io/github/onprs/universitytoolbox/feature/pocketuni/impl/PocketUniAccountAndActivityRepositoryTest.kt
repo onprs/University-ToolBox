@@ -117,9 +117,13 @@ class PocketUniAccountAndActivityRepositoryTest {
             assertTrue(outcome is PocketUniLoginOutcome.Success)
             val saved = (outcome as PocketUniLoginOutcome.Success).account
             assertEquals("张三", saved.realName)
+            assertEquals(PocketUniNativeGateway.DEFAULT_DEVICE, saved.device)
+            assertEquals("pc", saved.device)
             assertEquals(125L, saved.clockOffsetMs)
             assertTrue(saved.encryptedPassword.startsWith("enc:"))
             assertTrue(saved.encryptedToken.startsWith("enc:"))
+            val loginPayload = bridge.invokeLog.last { it.first == "auth.login" }.second
+            assertTrue(loginPayload.contains("\"device\":\"pc\""))
 
             bridge.invokeHandler = { method, _ ->
                 if (method == "auth.login") {
@@ -170,11 +174,14 @@ class PocketUniAccountAndActivityRepositoryTest {
                 }
             }
 
-            // 1. 首次活动查询先通过 session.set 恢复，遇 401 自动触发 auth.login 并成功解析 Go nil slice (null)
+            // 1. 首次活动查询先通过 session.set 恢复（同时将旧库遗留的 android 归一化为 pc），遇 401 自动触发 auth.login
             val listRes = activityRepository.listActivities("acc-cold", PuActivityListQueryDto())
             assertTrue(listRes is AppResult.Success)
             assertTrue((listRes as AppResult.Success).data.list.isEmpty())
-            assertTrue(bridge.invokeLog.any { it.first == "session.set" })
+            val sessionPayload = bridge.invokeLog.last { it.first == "session.set" }.second
+            assertTrue(sessionPayload.contains("\"device\":\"pc\""))
+            val reloginPayload = bridge.invokeLog.last { it.first == "auth.login" }.second
+            assertTrue(reloginPayload.contains("\"device\":\"pc\""))
             assertEquals(1, bridge.invokeLog.count { it.first == "auth.login" })
 
             // 2. 时钟校准同样走 executeAuthenticated 支持 401 重登重试
@@ -276,7 +283,89 @@ class PocketUniAccountAndActivityRepositoryTest {
         val creditRes = creditRepository.getCreditOverview(accountId)
         assertTrue(creditRes is AppResult.Success)
         assertEquals(12.5, (creditRes as AppResult.Success).data.totalCredit, 0.001)
+
+        bridge.invokeLog.clear()
+        creditRepository.listCreditActivities(accountId, page = 1, moduleIds = listOf(101L, 102L))
+        val creditListPayload = bridge.invokeLog.last { it.first == "credit.activities" }.second
+        assertTrue(creditListPayload.contains("\"ids\":[101,102]"))
     }
+
+    @Test
+    fun `searchSchools returns empty for blank query and ranks exact or prefix matches first`() = runTest {
+        bridge.invokeHandler = { method, _ ->
+            if (method == "school.list") {
+                """{"api_version":"v1","ok":true,"data":{"list":[""" +
+                    """{"id":1,"name":"中国传媒大学","short":"cuc"},""" +
+                    """{"id":2,"name":"清华大学","short":"tsinghua"},""" +
+                    """{"id":3,"name":"北京清华附中","short":"qhfz"}]}}"""
+            } else {
+                """{"api_version":"v1","ok":true,"data":{}}"""
+            }
+        }
+        val blankRes = accountRepository.searchSchools("   ")
+        assertTrue(blankRes is AppResult.Success)
+        assertTrue((blankRes as AppResult.Success).data.isEmpty())
+        assertTrue(bridge.invokeLog.none { it.first == "school.list" })
+
+        val matched = accountRepository.searchSchools("清华")
+        assertTrue(matched is AppResult.Success)
+        assertEquals(listOf("清华大学", "北京清华附中"), (matched as AppResult.Success).data.map { it.name })
+    }
+
+    @Test
+    fun `credit name caches per account and category enrichment skips cached items and aborts on rate limit`() =
+        runTest {
+            var detailCalls = 0
+            bridge.invokeHandler = { method, payload ->
+                when (method) {
+                    "auth.login" ->
+                        """{"api_version":"v1","ok":true,"data":{"token":"tok-c","sid":1001,"deadline":1800000000,""" +
+                            """"baseUserInfo":{"username":"uc","realname":"缓存测试","creditName":"兑换学时"}}}"""
+                    "user.current" ->
+                        """{"api_version":"v1","ok":true,"data":{"username":"uc",""" +
+                            """"realname":"缓存测试","creditName":"兑换学时"}}"""
+                    "clock.calibrate" -> """{"api_version":"v1","ok":true,"data":{"offset_ms":0}}"""
+                    "activity.get" -> {
+                        detailCalls++
+                        if (payload.contains("902")) {
+                            """{"api_version":"v1","ok":false,"error":{"code":"rate_limited",""" +
+                                """"http_status":429,"message":"too many requests"}}"""
+                        } else {
+                            """{"api_version":"v1","ok":true,"data":{"baseInfo":{"name":"讲座",""" +
+                                """"categoryId":10,"categoryName":"学术科技与创新创业"}}}"""
+                        }
+                    }
+                    else -> """{"api_version":"v1","ok":true,"data":{}}"""
+                }
+            }
+
+            val login = accountRepository.login(PuSchoolDto(id = 1001L, name = "示例大学"), "uc", "pwd")
+            val accountId = (login as PocketUniLoginOutcome.Success).account.id
+
+            // 登录阶段已写入 creditName 缓存，重复获取不再触发 user.current
+            bridge.invokeLog.clear()
+            assertEquals("兑换学时", accountRepository.getCreditName(accountId))
+            assertEquals("兑换学时", activityRepository.getCreditName(accountId))
+            assertTrue(bridge.invokeLog.none { it.first == "user.current" })
+
+            // 首次补全 901 后缓存命中；二次传入 901 及无分类活动 908 探测后缓存，遇到 429 限流中止后续请求
+            activityRepository.enrichActivityCategories(accountId, listOf(901L))
+            assertEquals(1, detailCalls)
+            assertEquals(
+                "学术科技与创新创业",
+                activityRepository.categoryCache.snapshotForAccount(accountId)[901L]?.displayLabel,
+            )
+
+            val rateLimitedIds = listOf(901L, 902L, 903L, 904L, 905L, 906L, 907L)
+            detailCalls = 0
+            activityRepository.enrichActivityCategories(accountId, rateLimitedIds)
+            assertTrue(detailCalls in 1..4)
+
+            // 移除账号后同步清理该账号分类缓存
+            accountRepository.removeAccount(accountId, logoutRemote = false)
+            assertTrue(activityRepository.categoryCache.snapshotForAccount(accountId).isEmpty())
+            assertTrue(activityRepository.categoryCache.getCategoryOrder(accountId).isEmpty())
+        }
 
     private suspend fun seedPersistedAccount(id: String, username: String = "u-$id", token: String = "tok-$id") {
         database.accountDao().upsert(

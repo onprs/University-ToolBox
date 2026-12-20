@@ -34,6 +34,9 @@ data class PocketUniActivityDetailUiState(
     val activityId: Long,
     val fallbackTitle: String = "",
     val detail: PuActivityDetailDto? = null,
+    val creditUnit: String = "",
+    val subCategoryName: String = "",
+    val categoryOrder: List<String> = emptyList(),
     val selectedTab: PocketUniDetailTab = PocketUniDetailTab.OVERVIEW,
     val notices: List<PuActivityNoticeDto> = emptyList(),
     val noticesPage: Int = 1,
@@ -80,6 +83,25 @@ class PocketUniActivityDetailViewModel @AssistedInject constructor(
     private var tabLoadJob: Job? = null
 
     init {
+        viewModelScope.launch {
+            val unit = activityRepository.getCreditName(navKey.accountId)
+            val order = activityRepository.categoryCache.getCategoryOrder(navKey.accountId)
+            mutableUiState.update { it.copy(creditUnit = unit, categoryOrder = order) }
+            if (order.isEmpty()) {
+                if (activityRepository.getActivityFilters(navKey.accountId) is AppResult.Success) {
+                    val freshOrder = activityRepository.categoryCache.getCategoryOrder(navKey.accountId)
+                    mutableUiState.update { cur ->
+                        val refreshedSub = cur.detail?.baseInfo?.subCategoryId?.let { subId ->
+                            activityRepository.categoryCache.resolveSubCategoryName(navKey.accountId, subId)
+                        }.orEmpty()
+                        cur.copy(
+                            categoryOrder = freshOrder.ifEmpty { cur.categoryOrder },
+                            subCategoryName = refreshedSub.ifBlank { cur.subCategoryName },
+                        )
+                    }
+                }
+            }
+        }
         refresh()
     }
 
@@ -88,8 +110,21 @@ class PocketUniActivityDetailViewModel @AssistedInject constructor(
         refreshJob = viewModelScope.launch {
             mutableUiState.update { it.copy(isLoading = true, loadError = null) }
             when (val res = activityRepository.getActivityDetail(navKey.accountId, navKey.activityId)) {
-                is AppResult.Success -> mutableUiState.update {
-                    it.copy(detail = res.data, isLoading = false, loadError = null)
+                is AppResult.Success -> {
+                    val subName = activityRepository.categoryCache.resolveSubCategoryName(
+                        navKey.accountId,
+                        res.data.baseInfo.subCategoryId,
+                    )
+                    val order = activityRepository.categoryCache.getCategoryOrder(navKey.accountId)
+                    mutableUiState.update {
+                        it.copy(
+                            detail = res.data,
+                            subCategoryName = subName,
+                            categoryOrder = order.ifEmpty { it.categoryOrder },
+                            isLoading = false,
+                            loadError = null,
+                        )
+                    }
                 }
                 is AppResult.Failure -> mutableUiState.update {
                     it.copy(isLoading = false, loadError = res.error.toUiText())

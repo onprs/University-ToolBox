@@ -9,12 +9,14 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.onprs.universitytoolbox.core.common.result.AppResult
 import io.github.onprs.universitytoolbox.feature.pocketuni.api.PocketUniNavKey
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.R
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityFilterOptionDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityListQueryDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuGrabJobParamsDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuJoinMaterialFieldDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuMaterialAnswerDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniActivityRepository
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniGrabCoordinator
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniGrabMessageCodec
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -32,6 +34,8 @@ data class PocketUniGrabConfigUiState(
     val mode: PocketUniGrabMode = PocketUniGrabMode.BY_IDS,
     val taskName: String = "",
     val activityIdsInput: String = "",
+    val categoryOptions: List<PuActivityFilterOptionDto> = emptyList(),
+    val selectedCategoryIds: Set<Long> = emptySet(),
     val includeKeywordsInput: String = "",
     val excludeKeywordsInput: String = "",
     val pollIntervalMsInput: String = "1000",
@@ -39,10 +43,10 @@ data class PocketUniGrabConfigUiState(
     val retryWindowMsInput: String = "5000",
     val preStartMsInput: String = "100",
     val maxAttemptsInput: String = "0",
-    val syncTime: Boolean = true,
     val dryRun: Boolean = false,
     val once: Boolean = false,
     val loadedMaterialActivityId: Long? = null,
+    val isLoadingMaterials: Boolean = false,
     val materialFields: List<PuJoinMaterialFieldDto> = emptyList(),
     val materialInputs: Map<Long, String> = emptyMap(),
     val isSubmitting: Boolean = false,
@@ -71,11 +75,37 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
     val uiState: StateFlow<PocketUniGrabConfigUiState> = mutableUiState.asStateFlow()
 
     private var materialsLoadJob: Job? = null
+    private var submitJob: Job? = null
 
     init {
         val initialId = navKey.initialActivityId
         if (initialId != null && initialId > 0L) {
             loadMaterialsForActivity(initialId, debounceMs = 0L)
+        }
+        viewModelScope.launch {
+            when (val res = activityRepository.getActivityFilters(navKey.accountId)) {
+                is AppResult.Success -> {
+                    val categories = res.data
+                        .firstOrNull { it.key == CATEGORY_FILTER_KEY }
+                        ?.infoList
+                        ?.filter { it.effectiveIdForGroup(CATEGORY_FILTER_KEY) > 0L && it.name.isNotBlank() }
+                        ?.distinctBy { it.effectiveIdForGroup(CATEGORY_FILTER_KEY) }
+                        .orEmpty()
+                    mutableUiState.update { it.copy(categoryOptions = categories) }
+                }
+                is AppResult.Failure -> Unit
+            }
+        }
+    }
+
+    fun toggleCategory(categoryId: Long) {
+        mutableUiState.update { cur ->
+            val next = if (categoryId in cur.selectedCategoryIds) {
+                cur.selectedCategoryIds - categoryId
+            } else {
+                cur.selectedCategoryIds + categoryId
+            }
+            cur.copy(selectedCategoryIds = next)
         }
     }
 
@@ -108,6 +138,7 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
     }
 
     fun submit(onStarted: () -> Unit) {
+        if (submitJob?.isActive == true || mutableUiState.value.isSubmitting) return
         val state = mutableUiState.value
         val parsedIds = parseActivityIds(state.activityIdsInput)
         if (state.mode == PocketUniGrabMode.BY_IDS && parsedIds.isEmpty()) {
@@ -116,18 +147,51 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
             }
             return
         }
-        val answers = resolveValidatedMaterialAnswers(state, parsedIds) ?: return
-        val params = buildGrabParams(state, parsedIds, answers)
-        viewModelScope.launch {
-            mutableUiState.update { it.copy(isSubmitting = true, statusMessage = null) }
-            when (val res = grabCoordinator.startGrabTask(navKey.accountId, state.taskName, params)) {
-                is AppResult.Success -> {
-                    mutableUiState.update { it.copy(isSubmitting = false) }
-                    onStarted()
+        mutableUiState.update { it.copy(isSubmitting = true, statusMessage = null) }
+        submitJob = viewModelScope.launch {
+            try {
+                executeSubmit(onStarted)
+            } finally {
+                mutableUiState.update { it.copy(isSubmitting = false) }
+            }
+        }
+    }
+
+    private suspend fun executeSubmit(onStarted: () -> Unit) {
+        val state = mutableUiState.value
+        val targetMode = state.mode
+        val targetIds = parseActivityIds(state.activityIdsInput)
+        if (targetMode == PocketUniGrabMode.BY_IDS &&
+            targetIds.size == 1 &&
+            state.loadedMaterialActivityId != targetIds.first()
+        ) {
+            when (val fetchRes = fetchMaterialsImmediate(targetIds.first())) {
+                is AppResult.Failure -> {
+                    mutableUiState.update { it.copy(statusMessage = fetchRes.error.toUiText()) }
+                    return
                 }
-                is AppResult.Failure -> mutableUiState.update {
-                    it.copy(isSubmitting = false, statusMessage = res.error.toUiText())
-                }
+                is AppResult.Success -> Unit
+            }
+        }
+        val latestState = mutableUiState.value
+        val latestIds = parseActivityIds(latestState.activityIdsInput)
+        if (latestState.mode != targetMode || latestIds != targetIds) return
+        if (latestState.mode == PocketUniGrabMode.BY_IDS && latestIds.isEmpty()) {
+            mutableUiState.update {
+                it.copy(statusMessage = PocketUniUiText.Resource(R.string.pocketuni_error_invalid_activity_ids))
+            }
+            return
+        }
+        val answers = resolveValidatedMaterialAnswers(latestState, latestIds) ?: return
+        val params = buildGrabParams(latestState, latestIds, answers)
+        val effectiveTaskName = resolveTaskName(latestState, params)
+        when (val res = grabCoordinator.startGrabTask(navKey.accountId, effectiveTaskName, params)) {
+            is AppResult.Success -> {
+                mutableUiState.update { it.copy(isSubmitting = false) }
+                onStarted()
+            }
+            is AppResult.Failure -> mutableUiState.update {
+                it.copy(statusMessage = res.error.toUiText())
             }
         }
     }
@@ -175,6 +239,7 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
         mutableUiState.update {
             it.copy(
                 loadedMaterialActivityId = null,
+                isLoadingMaterials = false,
                 materialFields = emptyList(),
                 materialInputs = emptyMap(),
             )
@@ -183,25 +248,42 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
 
     private fun loadMaterialsForActivity(activityId: Long, debounceMs: Long) {
         materialsLoadJob?.cancel()
+        mutableUiState.update { it.copy(isLoadingMaterials = true) }
         materialsLoadJob = viewModelScope.launch {
             if (debounceMs > 0L) {
                 delay(debounceMs)
             }
-            when (val res = activityRepository.getJoinMaterials(navKey.accountId, activityId)) {
-                is AppResult.Success -> mutableUiState.update { cur ->
+            applyFetchedMaterials(activityId)
+        }
+    }
+
+    private suspend fun fetchMaterialsImmediate(activityId: Long): AppResult<Unit> {
+        materialsLoadJob?.cancel()
+        mutableUiState.update { it.copy(isLoadingMaterials = true) }
+        return applyFetchedMaterials(activityId)
+    }
+
+    private suspend fun applyFetchedMaterials(activityId: Long): AppResult<Unit> =
+        when (val res = activityRepository.getJoinMaterials(navKey.accountId, activityId)) {
+            is AppResult.Success -> {
+                mutableUiState.update { cur ->
                     val stillMatches = cur.mode == PocketUniGrabMode.BY_IDS &&
                         parseActivityIds(cur.activityIdsInput) == listOf(activityId)
-                    if (!stillMatches) return@update cur
+                    if (!stillMatches) return@update cur.copy(isLoadingMaterials = false)
                     cur.copy(
                         loadedMaterialActivityId = activityId,
+                        isLoadingMaterials = false,
                         materialFields = res.data,
                         materialInputs = emptyMap(),
                     )
                 }
-                is AppResult.Failure -> Unit
+                AppResult.Success(Unit)
+            }
+            is AppResult.Failure -> {
+                mutableUiState.update { it.copy(isLoadingMaterials = false) }
+                AppResult.Failure(res.error)
             }
         }
-    }
 
     private fun buildGrabParams(
         state: PocketUniGrabConfigUiState,
@@ -210,6 +292,11 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
     ): PuGrabJobParamsDto {
         val includeKeywords = parseKeywords(state.includeKeywordsInput)
         val excludeKeywords = parseKeywords(state.excludeKeywordsInput)
+        val selectedCategories = if (state.mode == PocketUniGrabMode.BY_FILTER) {
+            state.selectedCategoryIds.toList()
+        } else {
+            emptyList()
+        }
         return PuGrabJobParamsDto(
             ids = if (state.mode == PocketUniGrabMode.BY_IDS) parsedIds else emptyList(),
             query = PuActivityListQueryDto(
@@ -217,6 +304,7 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
                 limit = DEFAULT_MONITOR_LIMIT,
                 sort = 0,
                 status = 0,
+                categorys = selectedCategories,
             ),
             titleContains = if (state.mode == PocketUniGrabMode.BY_FILTER) includeKeywords else emptyList(),
             excludeTitleContains = if (state.mode == PocketUniGrabMode.BY_FILTER) excludeKeywords else emptyList(),
@@ -228,11 +316,29 @@ class PocketUniGrabConfigViewModel @AssistedInject constructor(
                 ?.coerceAtLeast(MIN_WINDOW_MS) ?: DEFAULT_WINDOW_MS,
             maxAttempts = state.maxAttemptsInput.toIntOrNull()?.coerceAtLeast(0) ?: 0,
             preStartMs = state.preStartMsInput.toLongOrNull()?.coerceAtLeast(0L) ?: 0L,
-            syncTime = state.syncTime,
+            syncTime = true,
             dryRun = state.dryRun,
             once = state.once,
             materialAnswers = answers,
         )
+    }
+
+    private fun resolveTaskName(state: PocketUniGrabConfigUiState, params: PuGrabJobParamsDto): String {
+        val trimmed = state.taskName.trim()
+        if (trimmed.isNotEmpty()) return trimmed
+        if (state.mode == PocketUniGrabMode.BY_FILTER &&
+            params.titleContains.isEmpty() &&
+            state.selectedCategoryIds.isNotEmpty()
+        ) {
+            val names = state.categoryOptions
+                .filter { it.effectiveIdForGroup(CATEGORY_FILTER_KEY) in state.selectedCategoryIds }
+                .map { it.name.trim() }
+                .filter { it.isNotBlank() }
+            if (names.isNotEmpty()) {
+                return PocketUniGrabMessageCodec.titleCategories(names.joinToString(" / "))
+            }
+        }
+        return ""
     }
 
     private fun parseActivityIds(input: String): List<Long> = input

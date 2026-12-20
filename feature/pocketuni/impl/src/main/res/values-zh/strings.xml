@@ -6,7 +6,6 @@
     <string name="pocketuni_nav_back">返回</string>
     <string name="pocketuni_nav_accounts">账号管理</string>
     <string name="pocketuni_nav_refresh">刷新</string>
-    <string name="pocketuni_nav_calibrate_clock">校准时钟</string>
     <string name="pocketuni_nav_new_grab">新建抢活动</string>
 
     <string name="pocketuni_tab_activities">活动广场</string>
@@ -21,17 +20,14 @@
     <string name="pocketuni_accounts_title">第二课堂账号管理</string>
     <string name="pocketuni_accounts_school_label">所属学校</string>
     <string name="pocketuni_accounts_school_hint">输入学校全称或简称搜索</string>
+    <string name="pocketuni_accounts_school_no_match">未找到匹配的学校，请检查关键词</string>
     <string name="pocketuni_accounts_username_label">学号 / 账号</string>
     <string name="pocketuni_accounts_password_label">密码</string>
-    <string name="pocketuni_accounts_device_label">登录设备</string>
-    <string name="pocketuni_accounts_device_android">Android</string>
-    <string name="pocketuni_accounts_device_pc">PC</string>
     <string name="pocketuni_accounts_login_button">登录并保存</string>
     <string name="pocketuni_accounts_signing_in">正在登录…</string>
     <string name="pocketuni_accounts_saved_header">已绑定账号</string>
     <string name="pocketuni_accounts_active_badge">当前使用</string>
     <string name="pocketuni_accounts_switch">切换</string>
-    <string name="pocketuni_accounts_clock_offset">时钟偏移：%1$d ms</string>
     <string name="pocketuni_accounts_remove">移除</string>
     <string name="pocketuni_accounts_remove_confirm_title">移除账号</string>
     <string name="pocketuni_accounts_remove_confirm_msg">确认退出并删除账号 %1$s 的本地登录凭据及关联抢活动记录？</string>
@@ -46,12 +42,23 @@
     <string name="pocketuni_sort_default">综合</string>
     <string name="pocketuni_sort_starting_soon">即将开始</string>
     <string name="pocketuni_sort_popular">最热</string>
-    <string name="pocketuni_filter_more">更多筛选</string>
+    <string name="pocketuni_filter_more">筛选</string>
+    <string name="pocketuni_filter_more_count">筛选 (%1$d)</string>
     <string name="pocketuni_filter_reset">重置</string>
+    <string name="pocketuni_category_all">全部类别</string>
+    <string name="pocketuni_subcategory_all">全部子类</string>
     <string name="pocketuni_load_more">加载更多</string>
     <string name="pocketuni_empty_activities">暂无符合条件的活动</string>
     <string name="pocketuni_empty_activities_desc">可以尝试更换关键词或放宽筛选条件。</string>
-    <string name="pocketuni_credit_badge">%1$.2f 学分</string>
+    <string name="pocketuni_credit_unit_default">学分</string>
+    <string name="pocketuni_credit_amount_with_unit">%1$s %2$s</string>
+    <string name="pocketuni_credit_category_amount_badge">%1$s · %2$s %3$s</string>
+    <string name="pocketuni_credit_earned_with_unit">+%1$s %2$s</string>
+    <string name="pocketuni_credit_category_earned_badge">%1$s · +%2$s %3$s</string>
+    <string name="pocketuni_credit_none_badge">无学分</string>
+    <string name="pocketuni_pu_bean_badge">%1$s 银豆</string>
+    <string name="pocketuni_card_join_time">报名：%1$s</string>
+    <string name="pocketuni_card_event_time">活动：%1$s</string>
     <string name="pocketuni_quota_badge">%1$d/%2$d 人</string>
     <string name="pocketuni_quota_unlimited">已报 %1$d 人</string>
 
@@ -73,6 +80,9 @@
     <string name="pocketuni_detail_tab_news">公告</string>
     <string name="pocketuni_detail_tab_members">成员</string>
     <string name="pocketuni_detail_tab_evaluates">评价</string>
+    <string name="pocketuni_detail_credit_category">学分类别</string>
+    <string name="pocketuni_detail_level">活动级别</string>
+    <string name="pocketuni_detail_reward">活动奖励</string>
     <string name="pocketuni_detail_join_time">报名时间</string>
     <string name="pocketuni_detail_event_time">活动时间</string>
     <string name="pocketuni_detail_address">活动地点</string>
@@ -96,15 +106,30 @@
     <string name="pocketuni_credit_total">总学分</string>
     <string name="pocketuni_credit_activity">活动学分</string>
     <string name="pocketuni_credit_apply">成果学分</string>
+    <string name="pocketuni_credit_tab_activity_with_value">活动学分 (%1$s)</string>
+    <string name="pocketuni_credit_tab_apply_with_value">成果学分 (%1$s)</string>
+    <string name="pocketuni_credit_basic_append">基础学分 %1$s · 附加学分 %2$s</string>
+    <string name="pocketuni_credit_converted">折算学分：%1$s（活动 %2$s · 成果 %3$s）</string>
+    <string name="pocketuni_credit_pu_beans">PU 银豆 %1$s</string>
+    <string name="pocketuni_credit_integrity">诚信度 %1$s</string>
     <string name="pocketuni_credit_rank">第 %1$d 名 · 超过 %2$d%% 同学</string>
+    <string name="pocketuni_credit_unit_label">学校计分单位：%1$s</string>
     <string name="pocketuni_credit_hours">活动时长 %1$.1f 小时 · 参与 %2$d 场</string>
-    <string name="pocketuni_credit_section_modules">模块学分分布</string>
+    <string name="pocketuni_credit_section_activity_modules">按类别统计（活动）</string>
+    <string name="pocketuni_credit_section_apply_modules">按类别统计（成果）</string>
+    <string name="pocketuni_credit_module_subtotal_with_unit">累计 %1$s %2$s</string>
+    <string name="pocketuni_credit_filtered_by_module">当前类别：%1$s</string>
+    <string name="pocketuni_credit_clear_module_filter">查看全部</string>
     <string name="pocketuni_credit_tab_activity_records">活动学分明细</string>
     <string name="pocketuni_credit_tab_apply_records">成果学分明细</string>
+    <string name="pocketuni_credit_not_earned_badge">未获学分</string>
+    <string name="pocketuni_pu_bean_earned_badge">+%1$s 银豆</string>
+    <string name="pocketuni_credit_sign_status">签到：%1$s · 签退：%2$s</string>
+    <string name="pocketuni_credit_no_credit_reason">未获原因：%1$s</string>
     <string name="pocketuni_credit_empty_records">暂无学分明细记录</string>
 
     <string name="pocketuni_grab_empty_title">暂无自动抢活动任务</string>
-    <string name="pocketuni_grab_empty_desc">可按指定活动 ID 或关键词筛选创建定时抢活动任务，自动校准服务端时钟并准点触发报名。</string>
+    <string name="pocketuni_grab_empty_desc">可按指定活动 ID 或关键词筛选创建定时抢活动任务，到点自动触发报名。</string>
     <string name="pocketuni_grab_create_action">新建抢活动任务</string>
     <string name="pocketuni_grab_clear_finished">清理历史</string>
     <string name="pocketuni_grab_stop">停止</string>
@@ -120,9 +145,11 @@
 
     <string name="pocketuni_grab_config_title">配置自动抢活动</string>
     <string name="pocketuni_grab_mode_ids">按活动 ID</string>
-    <string name="pocketuni_grab_mode_filter">按关键词监控</string>
+    <string name="pocketuni_grab_mode_filter">按条件监控</string>
     <string name="pocketuni_grab_task_name_label">任务名称（选填）</string>
     <string name="pocketuni_grab_ids_label">目标活动 ID（逗号或换行分隔）</string>
+    <string name="pocketuni_grab_categories_label">目标学分类别（不选为全部）</string>
+    <string name="pocketuni_grab_title_categories">分类：%1$s</string>
     <string name="pocketuni_grab_include_label">标题包含关键词（逗号分隔）</string>
     <string name="pocketuni_grab_exclude_label">排除关键词（逗号分隔）</string>
     <string name="pocketuni_grab_poll_interval_label">轮询间隔（毫秒）</string>
@@ -130,7 +157,6 @@
     <string name="pocketuni_grab_retry_window_label">重试窗口（毫秒）</string>
     <string name="pocketuni_grab_pre_start_label">提前触发（毫秒）</string>
     <string name="pocketuni_grab_max_attempts_label">最大重试次数（0 为不限）</string>
-    <string name="pocketuni_grab_sync_time">启动前自动校准平台服务端时钟</string>
     <string name="pocketuni_grab_dry_run">演练模式（到点仅记录，不实际报名）</string>
     <string name="pocketuni_grab_once">仅执行单轮扫描后退出</string>
     <string name="pocketuni_grab_materials_section">预填报名材料</string>
@@ -140,6 +166,7 @@
     <string name="pocketuni_common_cancel">取消</string>
     <string name="pocketuni_common_close">关闭</string>
     <string name="pocketuni_common_delete">删除</string>
+    <string name="pocketuni_common_clear">清除</string>
     <string name="pocketuni_common_retry">重试</string>
 
     <string name="pocketuni_detail_action_unavailable">当前不可操作</string>
@@ -171,7 +198,6 @@
     <string name="pocketuni_msg_login_success">已成功登录 %1$s</string>
     <string name="pocketuni_msg_account_switched">已切换当前使用账号</string>
     <string name="pocketuni_msg_account_removed">账号已移除</string>
-    <string name="pocketuni_msg_clock_calibrated">服务端时钟校准完成（偏移 %1$d ms）</string>
     <string name="pocketuni_msg_grab_stopped">已停止抢活动任务</string>
     <string name="pocketuni_msg_join_success">报名成功</string>
     <string name="pocketuni_msg_cancel_success">已取消报名</string>
@@ -200,7 +226,7 @@
     <string name="pocketuni_grab_event_material_required">缺少材料</string>
     <string name="pocketuni_grab_event_attempt_failed">重试中</string>
     <string name="pocketuni_grab_event_failed">失败</string>
-    <string name="pocketuni_grab_event_clock_calibrated">时钟校准</string>
+    <string name="pocketuni_grab_event_clock_calibrated">时间同步</string>
     <string name="pocketuni_grab_event_info">进度</string>
     <string name="pocketuni_grab_event_completed">已完成</string>
     <string name="pocketuni_grab_event_cancelled">已停止</string>
@@ -216,7 +242,7 @@
     <string name="pocketuni_grab_event_msg_completed">任务已完成</string>
     <string name="pocketuni_grab_event_msg_cancelled">任务已停止</string>
     <string name="pocketuni_grab_event_msg_job_failed">任务异常结束</string>
-    <string name="pocketuni_grab_event_msg_clock_calibrated">已完成时钟校准（偏移 %1$d ms）</string>
+    <string name="pocketuni_grab_event_msg_clock_calibrated">已同步平台时间</string>
     <string name="pocketuni_grab_event_msg_attempt_failed">第 %1$d 次尝试失败，准备重试</string>
 
     <string name="pocketuni_notification_title">第二课堂自动抢活动</string>

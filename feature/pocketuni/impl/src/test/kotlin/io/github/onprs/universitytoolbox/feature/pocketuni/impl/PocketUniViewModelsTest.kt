@@ -438,29 +438,187 @@ class PocketUniViewModelsTest {
         }
 
     @Test
-    fun `accounts viewModel surfaces school search error with retry recovery`() = runTest {
+    fun `accounts viewModel hides school suggestions until query is entered and supports retry recovery`() = runTest {
         var shouldFail = true
         bridge.invokeHandler = { method, _ ->
             if (method == "school.list") {
                 if (shouldFail) {
                     """{"api_version":"v1","ok":false,"error":{"code":"timeout","message":"network timeout"}}"""
                 } else {
-                    """{"api_version":"v1","ok":true,"data":{"list":[{"id":1,"name":"清华大学","short":"qhdx"}]}}"""
+                    """{"api_version":"v1","ok":true,"data":{"list":[""" +
+                        """{"id":1,"name":"清华大学","short":"qhdx"},""" +
+                        """{"id":2,"name":"北京大学","short":"bjdx"}]}}"""
                 }
             } else {
                 """{"api_version":"v1","ok":true,"data":{}}"""
             }
         }
 
+        // 未输入关键词前绝不展示学校候选列表，也不弹出学校加载错误
         val vm = PocketUniAccountsViewModel(accountRepository, grabCoordinator)
+        assertTrue(vm.uiState.value.schoolSuggestions.isEmpty())
+        assertNull(vm.uiState.value.schoolsError)
+        assertFalse(vm.uiState.value.hasSearchedSchools)
+
+        // 输入关键词时若接口失败，展示错误并允许重试恢复
+        vm.updateSchoolQuery("清华")
         assertNotNull(vm.uiState.value.schoolsError)
         assertTrue(vm.uiState.value.schoolSuggestions.isEmpty())
 
         shouldFail = false
         vm.retrySchoolSearch()
         assertNull(vm.uiState.value.schoolsError)
-        assertEquals(1, vm.uiState.value.schoolSuggestions.size)
-        assertEquals("清华大学", vm.uiState.value.schoolSuggestions.first().name)
+        assertEquals(listOf("清华大学"), vm.uiState.value.schoolSuggestions.map { it.name })
+        assertTrue(vm.uiState.value.hasSearchedSchools)
+
+        // 清空关键词后立即收起候选列表
+        vm.clearSchoolQuery()
+        assertEquals("", vm.uiState.value.schoolQuery)
+        assertTrue(vm.uiState.value.schoolSuggestions.isEmpty())
+        assertFalse(vm.uiState.value.hasSearchedSchools)
+    }
+
+    @Test
+    fun `home viewModel filters credit activity records by selected module and clears filter`() = runTest {
+        bridge.invokeHandler = { method, payload ->
+            when (method) {
+                "auth.login" ->
+                    """{"api_version":"v1","ok":true,"data":{"token":"t","sid":1001,"deadline":1900000000,""" +
+                        """"baseUserInfo":{"username":"u6","realname":"学分测试"}}}"""
+                "user.current" -> """{"api_version":"v1","ok":true,"data":{"username":"u6","realname":"学分测试"}}"""
+                "clock.calibrate" -> """{"api_version":"v1","ok":true,"data":{"offset_ms":0}}"""
+                "credit.overview" ->
+                    """{"api_version":"v1","ok":true,"data":{"totalCredit":5.0,""" +
+                        """"activityCredit":4.0,"applyCredit":1.0}}"""
+                "credit.activity_modules" ->
+                    """{"api_version":"v1","ok":true,"data":{"credit":4.0,"list":[""" +
+                        """{"name":"思想成长","credit":2.5,"ids":[10]},""" +
+                        """{"name":"综合素质","credit":1.5,"ids":[20,21]}]}}"""
+                "credit.activities" -> if (payload.contains("\"ids\":[10]")) {
+                    """{"api_version":"v1","ok":true,"data":{"pageInfo":{"count":1,"total":1,"page":1,"limit":20},""" +
+                        """"list":[{"id":10,"name":"思政讲座","credit":1.5,"finishStatus":"已完结"}]}}"""
+                } else {
+                    """{"api_version":"v1","ok":true,"data":{"pageInfo":{"count":2,"total":1,"page":1,"limit":20},""" +
+                        """"list":[{"id":10,"name":"思政讲座","credit":1.5},{"id":20,"name":"志愿服务","credit":0.0}]}}"""
+                }
+                else -> """{"api_version":"v1","ok":true,"data":{}}"""
+            }
+        }
+        loginAccount("u6")
+        val vm = PocketUniHomeViewModel(
+            accessGuard = accessGuard,
+            accountRepository = accountRepository,
+            activityRepository = activityRepository,
+            creditRepository = creditRepository,
+            grabCoordinator = grabCoordinator,
+        )
+        vm.selectTab(PocketUniHomeTab.CREDITS)
+        assertEquals(2, vm.uiState.value.creditActivities.size)
+        assertNull(vm.uiState.value.selectedActivityCreditModuleName)
+
+        vm.selectCreditModuleFilter("思想成长", listOf(10L))
+        assertEquals("思想成长", vm.uiState.value.selectedActivityCreditModuleName)
+        assertEquals(listOf(10L), vm.uiState.value.creditActivities.map { it.id })
+
+        // 再次点击同模块即清除筛选，恢复全部明细
+        vm.selectCreditModuleFilter("思想成长", listOf(10L))
+        assertNull(vm.uiState.value.selectedActivityCreditModuleName)
+        assertEquals(2, vm.uiState.value.creditActivities.size)
+        // 单一精确类别模块筛过的活动 10 保留「思想成长」类别缓存
+        assertEquals("思想成长", vm.uiState.value.activityCategories[10L]?.displayLabel)
+    }
+
+    @Test
+    fun `home viewModel resolves credit unit, enriches all-category list, and tags filtered category`() = runTest {
+        bridge.invokeHandler = { method, payload ->
+            when (method) {
+                "auth.login" ->
+                    """{"api_version":"v1","ok":true,"data":{"token":"t","sid":1001,"deadline":1900000000,""" +
+                        """"baseUserInfo":{"username":"u7","realname":"分类测试","creditName":"兑换学时"}}}"""
+                "user.current" ->
+                    """{"api_version":"v1","ok":true,"data":{"username":"u7",""" +
+                        """"realname":"分类测试","creditName":"兑换学时"}}"""
+                "clock.calibrate" -> """{"api_version":"v1","ok":true,"data":{"offset_ms":0}}"""
+                "activity.filters" ->
+                    """{"api_version":"v1","ok":true,"data":{"list":[""" +
+                        """{"key":"categorys","key2":"subCategoryId","name":"活动分类","infoList":[""" +
+                        """{"id":201,"name":"思想政治与道德修养","infoList":[{"id":2011,"name":"主题团日"}]},""" +
+                        """{"id":202,"name":"文化艺术与身心发展","infoList":[]}]},""" +
+                        """{"key":"cids","name":"院系","infoList":[{"id":0,"cid":88,"name":"计算机"}]}]}}"""
+                "activity.list" -> if (payload.contains("\"categorys\":[202]")) {
+                    """{"api_version":"v1","ok":true,"data":{"pageInfo":{"count":1,"total":1,"page":1,""" +
+                        """"limit":20},"list":[{"id":302,"name":"音乐节","credit":1.0}]}}"""
+                } else {
+                    """{"api_version":"v1","ok":true,"data":{"pageInfo":{"count":1,"total":1,"page":1,""" +
+                        """"limit":20},"list":[{"id":301,"name":"观影活动","credit":1.0}]}}"""
+                }
+                "activity.get" ->
+                    """{"api_version":"v1","ok":true,"data":{"baseInfo":{"name":"观影活动",""" +
+                        """"categoryId":201,"categoryName":"思想政治与道德修养","subCategoryId":2011,"credit":1.0}}}"""
+                else -> """{"api_version":"v1","ok":true,"data":{}}"""
+            }
+        }
+
+        loginAccount("u7")
+        val vm = PocketUniHomeViewModel(
+            accessGuard = accessGuard,
+            accountRepository = accountRepository,
+            activityRepository = activityRepository,
+            creditRepository = creditRepository,
+            grabCoordinator = grabCoordinator,
+        )
+
+        assertEquals("兑换学时", vm.uiState.value.creditUnit)
+        assertEquals(listOf("思想政治与道德修养", "文化艺术与身心发展"), vm.uiState.value.creditCategoryOrder)
+        assertEquals(listOf("cids"), vm.uiState.value.moreFilterGroups.map { it.key })
+        assertEquals("思想政治与道德修养 · 主题团日", vm.uiState.value.activityCategories[301L]?.displayLabel)
+
+        // 选中单个学分类别筛选时，直接批量写入类别且不发冗余 activity.get
+        bridge.invokeLog.clear()
+        vm.updateActivityFilters(selectedFilters = mapOf("categorys" to 202L, "cids" to 88L))
+        assertEquals(1, vm.uiState.value.activeMoreFilterCount)
+        assertEquals("文化艺术与身心发展", vm.uiState.value.activityCategories[302L]?.displayLabel)
+        assertTrue(bridge.invokeLog.none { it.first == "activity.get" })
+    }
+
+    @Test
+    fun `grab config viewModel loads credit categories and submits selected categorys in filter mode`() = runTest {
+        var capturedParams = ""
+        bridge.invokeHandler = { method, _ ->
+            when (method) {
+                "auth.login" ->
+                    """{"api_version":"v1","ok":true,"data":{"token":"t","sid":1001,"deadline":1900000000,""" +
+                        """"baseUserInfo":{"username":"u8","realname":"分类抢课"}}}"""
+                "user.current" -> """{"api_version":"v1","ok":true,"data":{"username":"u8","realname":"分类抢课"}}"""
+                "clock.calibrate" -> """{"api_version":"v1","ok":true,"data":{"offset_ms":0}}"""
+                "activity.filters" ->
+                    """{"api_version":"v1","ok":true,"data":{"list":[""" +
+                        """{"key":"categorys","name":"活动分类","infoList":[""" +
+                        """{"id":501,"name":"思想政治与道德修养"},{"id":502,"name":"社会实践与志愿服务"}]}]}}"""
+                else -> """{"api_version":"v1","ok":true,"data":{}}"""
+            }
+        }
+        bridge.startJobHandler = { _, paramsJson ->
+            capturedParams = paramsJson
+            """{"api_version":"v1","ok":true,"data":{"job_id":"job-cat","method":"grab.run","started_at":"t"}}"""
+        }
+
+        val accountId = loginAccount("u8")
+        val vm = PocketUniGrabConfigViewModel(
+            navKey = PocketUniNavKey.GrabConfig(accountId = accountId),
+            activityRepository = activityRepository,
+            grabCoordinator = grabCoordinator,
+        )
+        assertEquals(2, vm.uiState.value.categoryOptions.size)
+        vm.toggleCategory(501L)
+        vm.toggleCategory(502L)
+        vm.toggleCategory(501L)
+        assertEquals(setOf(502L), vm.uiState.value.selectedCategoryIds)
+
+        var started = false
+        vm.submit { started = true }
+        assertTrue(started)
+        assertTrue(capturedParams.contains("\"categorys\":[502]"))
     }
 
     private suspend fun loginAccount(username: String): String {

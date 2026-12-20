@@ -38,6 +38,7 @@ object PocketUniGrabMessageCodec {
     private const val TITLE_SINGLE_PREFIX = "${PREFIX}title_single:"
     private const val TITLE_MULTI_PREFIX = "${PREFIX}title_multi:"
     private const val TITLE_KEYWORDS_PREFIX = "${PREFIX}title_keywords:"
+    private const val TITLE_CATEGORIES_PREFIX = "${PREFIX}title_categories:"
 
     fun eventClockCalibrated(offsetMs: Long): String = "$EVENT_CLOCK_PREFIX$offsetMs"
 
@@ -48,6 +49,8 @@ object PocketUniGrabMessageCodec {
     fun titleMulti(count: Int): String = "$TITLE_MULTI_PREFIX$count"
 
     fun titleKeywords(joinedKeywords: String): String = "$TITLE_KEYWORDS_PREFIX$joinedKeywords"
+
+    fun titleCategories(joinedCategories: String): String = "$TITLE_CATEGORIES_PREFIX$joinedCategories"
 
     /** 按事件类型返回本地化展示名称资源 ID（避免直接向最终用户暴露内部事件机器码）。 */
     @StringRes
@@ -73,8 +76,7 @@ object PocketUniGrabMessageCodec {
         STATIC_RES_MAP[raw]?.let { return context.getString(it) }
         return when {
             raw.startsWith(EVENT_CLOCK_PREFIX) -> {
-                val offset = raw.removePrefix(EVENT_CLOCK_PREFIX).toLongOrNull() ?: 0L
-                context.getString(R.string.pocketuni_grab_event_msg_clock_calibrated, offset)
+                context.getString(R.string.pocketuni_grab_event_msg_clock_calibrated)
             }
             raw.startsWith(EVENT_ATTEMPT_PREFIX) -> {
                 val attempt = raw.removePrefix(EVENT_ATTEMPT_PREFIX).toIntOrNull() ?: 1
@@ -91,6 +93,10 @@ object PocketUniGrabMessageCodec {
             raw.startsWith(TITLE_KEYWORDS_PREFIX) -> {
                 val keywords = raw.removePrefix(TITLE_KEYWORDS_PREFIX)
                 context.getString(R.string.pocketuni_grab_title_keywords, keywords)
+            }
+            raw.startsWith(TITLE_CATEGORIES_PREFIX) -> {
+                val categories = raw.removePrefix(TITLE_CATEGORIES_PREFIX)
+                context.getString(R.string.pocketuni_grab_title_categories, categories)
             }
             else -> raw.removePrefix(PREFIX)
         }

@@ -13,7 +13,6 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
 import androidx.compose.material.icons.automirrored.outlined.EventNote
-import androidx.compose.material.icons.outlined.AccessTime
 import androidx.compose.material.icons.outlined.AccountCircle
 import androidx.compose.material.icons.outlined.Add
 import androidx.compose.material.icons.outlined.Bolt
@@ -76,7 +75,6 @@ fun PocketUniHomeScreen(viewModel: PocketUniHomeViewModel, onNavigate: (PocketUn
                 state = state,
                 onBack = onBack,
                 onOpenAccounts = { onNavigate(PocketUniNavKey.Accounts) },
-                onCalibrateClock = viewModel::calibrateClock,
                 onRefresh = viewModel::refreshCurrentTab,
             )
         },
@@ -121,7 +119,6 @@ private fun PocketUniHomeTopBar(
     state: PocketUniHomeUiState,
     onBack: () -> Unit,
     onOpenAccounts: () -> Unit,
-    onCalibrateClock: () -> Unit,
     onRefresh: () -> Unit,
 ) {
     TopAppBar(
@@ -135,20 +132,12 @@ private fun PocketUniHomeTopBar(
             }
         },
         actions = {
-            if (state.isAllowed && state.selectedAccount != null) {
-                IconButton(onClick = onCalibrateClock, enabled = !state.isCalibratingClock) {
+            if (state.isAllowed && state.selectedAccount != null && state.selectedTab != PocketUniHomeTab.GRAB) {
+                IconButton(onClick = onRefresh) {
                     Icon(
-                        imageVector = Icons.Outlined.AccessTime,
-                        contentDescription = stringResource(R.string.pocketuni_nav_calibrate_clock),
+                        imageVector = Icons.Outlined.Refresh,
+                        contentDescription = stringResource(R.string.pocketuni_nav_refresh),
                     )
-                }
-                if (state.selectedTab != PocketUniHomeTab.GRAB) {
-                    IconButton(onClick = onRefresh) {
-                        Icon(
-                            imageVector = Icons.Outlined.Refresh,
-                            contentDescription = stringResource(R.string.pocketuni_nav_refresh),
-                        )
-                    }
                 }
             }
             IconButton(onClick = onOpenAccounts) {
@@ -253,8 +242,12 @@ private fun PocketUniHomeContent(
                 PocketUniHomeTab.CREDITS -> PocketUniCreditTab(
                     state = state,
                     onSelectSubTab = viewModel::selectCreditSubTab,
+                    onSelectModuleFilter = viewModel::selectCreditModuleFilter,
                     onRetry = viewModel::refreshCredits,
                     onLoadMore = viewModel::loadMoreCreditRecords,
+                    onOpenActivity = { id, title ->
+                        onNavigate(PocketUniNavKey.ActivityDetail(account.id, id, title))
+                    },
                 )
                 PocketUniHomeTab.GRAB -> PocketUniGrabTab(
                     state = state,

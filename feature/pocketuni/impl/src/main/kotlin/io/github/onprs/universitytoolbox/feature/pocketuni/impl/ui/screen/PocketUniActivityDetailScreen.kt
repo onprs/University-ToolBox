@@ -2,6 +2,8 @@ package io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.screen
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.consumeWindowInsets
@@ -61,6 +63,9 @@ import io.github.onprs.universitytoolbox.feature.pocketuni.impl.R
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityDetailDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityPrimaryAction
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuJoinMaterialFieldDto
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.components.PocketUniRewardBadges
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.components.formatPocketUniNumber
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.components.resolvePocketUniCreditUnit
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.PocketUniActivityDetailUiState
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.PocketUniActivityDetailViewModel
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.PocketUniDetailTab
@@ -256,7 +261,13 @@ private fun ActivityDetailBody(
         verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.medium),
     ) {
         item(key = "summary") {
-            ActivityHeaderCard(detail = detail, activityId = state.activityId)
+            ActivityHeaderCard(
+                detail = detail,
+                activityId = state.activityId,
+                subCategoryName = state.subCategoryName,
+                categoryOrder = state.categoryOrder,
+                creditUnit = state.creditUnit,
+            )
         }
         item(key = "actions") {
             ActivityActionRow(
@@ -281,7 +292,13 @@ private fun ActivityDetailBody(
             }
         }
         when (state.selectedTab) {
-            PocketUniDetailTab.OVERVIEW -> item(key = "overview") { ActivityOverviewCard(detail) }
+            PocketUniDetailTab.OVERVIEW -> item(key = "overview") {
+                ActivityOverviewCard(
+                    detail = detail,
+                    subCategoryName = state.subCategoryName,
+                    creditUnit = state.creditUnit,
+                )
+            }
             PocketUniDetailTab.NEWS -> activityNoticeItems(state, onLoadMoreTab)
             PocketUniDetailTab.MEMBERS -> activityMemberItems(state, onLoadMoreTab)
             PocketUniDetailTab.EVALUATES -> activityEvaluateItems(state, onEvaluate, onLoadMoreTab)
@@ -450,16 +467,37 @@ private fun LazyListScope.activityEvaluateItems(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun ActivityHeaderCard(detail: PuActivityDetailDto, activityId: Long) {
+private fun ActivityHeaderCard(
+    detail: PuActivityDetailDto,
+    activityId: Long,
+    subCategoryName: String,
+    categoryOrder: List<String>,
+    creditUnit: String,
+) {
     val base = detail.baseInfo
+    val categoryLabel = listOf(base.categoryName.trim(), subCategoryName.trim())
+        .filter { it.isNotBlank() }
+        .distinct()
+        .joinToString(" · ")
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(ToolboxSpacing.medium),
             verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
         ) {
             Text(base.name.ifBlank { "#$activityId" }, style = MaterialTheme.typography.titleMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
+                verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall),
+            ) {
+                PocketUniRewardBadges(
+                    credit = base.credit,
+                    puAmount = base.puAmount,
+                    creditUnit = creditUnit,
+                    categoryLabel = categoryLabel,
+                    categoryOrder = categoryOrder,
+                )
                 if (base.statusName.isNotBlank()) {
                     ToolboxStatusBadge(
                         text = base.statusName,
@@ -467,11 +505,11 @@ private fun ActivityHeaderCard(detail: PuActivityDetailDto, activityId: Long) {
                         contentColor = MaterialTheme.colorScheme.onSecondaryContainer,
                     )
                 }
-                if (base.credit > 0.0) {
+                if (base.levelName.isNotBlank()) {
                     ToolboxStatusBadge(
-                        text = stringResource(R.string.pocketuni_credit_badge, base.credit),
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                        text = base.levelName,
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
                 val quotaText = if (base.allowUserCount > 0) {
@@ -573,13 +611,41 @@ private fun ActivityActionRow(
 }
 
 @Composable
-private fun ActivityOverviewCard(detail: PuActivityDetailDto) {
+private fun ActivityOverviewCard(detail: PuActivityDetailDto, subCategoryName: String, creditUnit: String) {
     val base = detail.baseInfo
+    val unit = resolvePocketUniCreditUnit(creditUnit)
+    val creditText = if (base.credit > 0.0) {
+        stringResource(R.string.pocketuni_credit_amount_with_unit, formatPocketUniNumber(base.credit), unit)
+    } else {
+        stringResource(R.string.pocketuni_credit_none_badge)
+    }
+    val rewardSummary = buildList {
+        add(creditText)
+        if (base.puAmount > 0.0) {
+            add(stringResource(R.string.pocketuni_pu_bean_badge, formatPocketUniNumber(base.puAmount)))
+        }
+    }.joinToString(" · ")
+    val categorySummary = listOf(base.categoryName.trim(), subCategoryName.trim())
+        .filter { it.isNotBlank() }
+        .distinct()
+        .joinToString(" / ")
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(ToolboxSpacing.medium),
             verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
         ) {
+            DetailMetaRow(
+                label = stringResource(R.string.pocketuni_detail_credit_category),
+                value = categorySummary,
+            )
+            DetailMetaRow(
+                label = stringResource(R.string.pocketuni_detail_reward),
+                value = rewardSummary,
+            )
+            DetailMetaRow(
+                label = stringResource(R.string.pocketuni_detail_level),
+                value = base.levelName,
+            )
             DetailMetaRow(
                 label = stringResource(R.string.pocketuni_detail_join_time),
                 value = listOf(base.joinStartTime, base.joinEndTime).filter { it.isNotBlank() }.joinToString(" ~ "),

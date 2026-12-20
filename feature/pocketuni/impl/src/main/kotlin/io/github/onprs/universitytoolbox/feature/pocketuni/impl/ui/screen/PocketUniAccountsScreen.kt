@@ -14,14 +14,13 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.ArrowBack
-import androidx.compose.material.icons.outlined.AccessTime
+import androidx.compose.material.icons.outlined.Clear
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ElevatedCard
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -97,9 +96,7 @@ fun PocketUniAccountsScreen(viewModel: PocketUniAccountsViewModel, onBack: () ->
                 items(state.accounts, key = { it.id }) { account ->
                     SavedAccountCard(
                         account = account,
-                        isCalibrating = state.calibratingAccountId == account.id,
                         onSelect = { viewModel.selectAccount(account.id) },
-                        onCalibrate = { viewModel.calibrateClock(account.id) },
                         onDelete = { accountPendingDelete = account },
                     )
                 }
@@ -193,17 +190,37 @@ private fun AccountLoginFormCard(state: PocketUniAccountsUiState, viewModel: Poc
                 onValueChange = viewModel::updateSchoolQuery,
                 label = { Text(stringResource(R.string.pocketuni_accounts_school_label)) },
                 placeholder = { Text(stringResource(R.string.pocketuni_accounts_school_hint)) },
+                trailingIcon = if (state.schoolQuery.isNotEmpty()) {
+                    {
+                        IconButton(onClick = viewModel::clearSchoolQuery) {
+                            Icon(
+                                imageVector = Icons.Outlined.Clear,
+                                contentDescription = stringResource(R.string.pocketuni_common_clear),
+                            )
+                        }
+                    }
+                } else {
+                    null
+                },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
             )
-            if (state.selectedSchool == null && state.schoolsError != null) {
-                PaginationErrorRow(
-                    message = state.schoolsError.asString(),
-                    onRetry = viewModel::retrySchoolSearch,
-                )
-            }
-            if (state.selectedSchool == null && state.schoolSuggestions.isNotEmpty()) {
-                SchoolSuggestionList(state = state, onSelect = viewModel::selectSchool)
+            if (state.schoolQuery.isNotBlank() && state.selectedSchool == null) {
+                when {
+                    state.schoolsError != null -> PaginationErrorRow(
+                        message = state.schoolsError.asString(),
+                        onRetry = viewModel::retrySchoolSearch,
+                    )
+                    state.schoolSuggestions.isNotEmpty() -> SchoolSuggestionList(
+                        state = state,
+                        onSelect = viewModel::selectSchool,
+                    )
+                    state.hasSearchedSchools && !state.isLoadingSchools -> Text(
+                        text = stringResource(R.string.pocketuni_accounts_school_no_match),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
             }
             OutlinedTextField(
                 value = state.username,
@@ -219,10 +236,6 @@ private fun AccountLoginFormCard(state: PocketUniAccountsUiState, viewModel: Poc
                 visualTransformation = PasswordVisualTransformation(),
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
-            )
-            DeviceSelectorRow(
-                selectedDevice = state.device,
-                onSelect = { viewModel.updateCredentials(device = it) },
             )
             Button(
                 onClick = viewModel::login,
@@ -275,36 +288,7 @@ private fun SchoolSuggestionList(
 }
 
 @Composable
-private fun DeviceSelectorRow(selectedDevice: String, onSelect: (String) -> Unit) {
-    Row(
-        horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = stringResource(R.string.pocketuni_accounts_device_label),
-            style = MaterialTheme.typography.labelMedium,
-        )
-        FilterChip(
-            selected = selectedDevice == "android",
-            onClick = { onSelect("android") },
-            label = { Text(stringResource(R.string.pocketuni_accounts_device_android)) },
-        )
-        FilterChip(
-            selected = selectedDevice == "pc",
-            onClick = { onSelect("pc") },
-            label = { Text(stringResource(R.string.pocketuni_accounts_device_pc)) },
-        )
-    }
-}
-
-@Composable
-private fun SavedAccountCard(
-    account: PocketUniAccountEntity,
-    isCalibrating: Boolean,
-    onSelect: () -> Unit,
-    onCalibrate: () -> Unit,
-    onDelete: () -> Unit,
-) {
+private fun SavedAccountCard(account: PocketUniAccountEntity, onSelect: () -> Unit, onDelete: () -> Unit) {
     ElevatedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
@@ -338,11 +322,6 @@ private fun SavedAccountCard(
                     )
                 }
             }
-            Text(
-                text = stringResource(R.string.pocketuni_accounts_clock_offset, account.clockOffsetMs),
-                style = MaterialTheme.typography.labelSmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             Row(
                 horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
                 verticalAlignment = Alignment.CenterVertically,
@@ -351,12 +330,6 @@ private fun SavedAccountCard(
                     FilledTonalButton(onClick = onSelect) {
                         Text(stringResource(R.string.pocketuni_accounts_switch))
                     }
-                }
-                IconButton(onClick = onCalibrate, enabled = !isCalibrating) {
-                    Icon(
-                        imageVector = Icons.Outlined.AccessTime,
-                        contentDescription = stringResource(R.string.pocketuni_nav_calibrate_clock),
-                    )
                 }
                 IconButton(onClick = onDelete) {
                     Icon(

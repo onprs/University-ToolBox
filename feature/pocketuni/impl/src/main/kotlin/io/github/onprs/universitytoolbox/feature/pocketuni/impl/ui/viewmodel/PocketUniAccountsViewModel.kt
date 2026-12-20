@@ -26,13 +26,12 @@ data class PocketUniAccountsUiState(
     val schoolQuery: String = "",
     val schoolSuggestions: List<PuSchoolDto> = emptyList(),
     val selectedSchool: PuSchoolDto? = null,
+    val hasSearchedSchools: Boolean = false,
     val isLoadingSchools: Boolean = false,
     val schoolsError: PocketUniUiText? = null,
     val username: String = "",
     val password: String = "",
-    val device: String = "android",
     val isLoggingIn: Boolean = false,
-    val calibratingAccountId: String? = null,
     val mobileVerificationNotice: MobileVerificationNotice? = null,
     val statusMessage: PocketUniUiText? = null,
 )
@@ -53,19 +52,49 @@ class PocketUniAccountsViewModel @Inject constructor(
                 mutableUiState.update { it.copy(accounts = list) }
             }
         }
-        searchSchools("", forceRefresh = false)
+        viewModelScope.launch {
+            accountRepository.prefetchSchools()
+        }
     }
 
     fun updateSchoolQuery(query: String) {
-        mutableUiState.update { cur ->
-            val keepSelected = cur.selectedSchool?.takeIf { it.name == query }
-            cur.copy(schoolQuery = query, selectedSchool = keepSelected)
+        if (query.isBlank()) {
+            schoolSearchJob?.cancel()
+            mutableUiState.update { cur ->
+                cur.copy(
+                    schoolQuery = query,
+                    selectedSchool = null,
+                    schoolSuggestions = emptyList(),
+                    hasSearchedSchools = false,
+                    isLoadingSchools = false,
+                    schoolsError = null,
+                )
+            }
+            return
         }
-        searchSchools(query, forceRefresh = false)
+        val keepSelected = mutableUiState.value.selectedSchool?.takeIf { it.name == query }
+        mutableUiState.update { cur ->
+            cur.copy(
+                schoolQuery = query,
+                selectedSchool = keepSelected,
+                schoolSuggestions = if (keepSelected != null) emptyList() else cur.schoolSuggestions,
+                hasSearchedSchools = if (keepSelected != null) false else cur.hasSearchedSchools,
+                schoolsError = null,
+            )
+        }
+        if (keepSelected == null) {
+            searchSchools(query, forceRefresh = false)
+        }
+    }
+
+    fun clearSchoolQuery() {
+        updateSchoolQuery("")
     }
 
     fun retrySchoolSearch() {
-        searchSchools(mutableUiState.value.schoolQuery, forceRefresh = true)
+        val query = mutableUiState.value.schoolQuery
+        if (query.isBlank()) return
+        searchSchools(query, forceRefresh = true)
     }
 
     fun selectSchool(school: PuSchoolDto) {
@@ -75,18 +104,18 @@ class PocketUniAccountsViewModel @Inject constructor(
                 selectedSchool = school,
                 schoolQuery = school.name,
                 schoolSuggestions = emptyList(),
+                hasSearchedSchools = false,
                 schoolsError = null,
                 isLoadingSchools = false,
             )
         }
     }
 
-    fun updateCredentials(username: String? = null, password: String? = null, device: String? = null) {
+    fun updateCredentials(username: String? = null, password: String? = null) {
         mutableUiState.update { cur ->
             cur.copy(
                 username = username ?: cur.username,
                 password = password ?: cur.password,
-                device = device ?: cur.device,
             )
         }
     }
@@ -110,7 +139,7 @@ class PocketUniAccountsViewModel @Inject constructor(
         }
         viewModelScope.launch {
             mutableUiState.update { it.copy(isLoggingIn = true, statusMessage = null) }
-            when (val outcome = accountRepository.login(school, state.username, state.password, state.device)) {
+            when (val outcome = accountRepository.login(school, state.username, state.password)) {
                 is PocketUniLoginOutcome.Success -> mutableUiState.update {
                     it.copy(
                         isLoggingIn = false,
@@ -147,26 +176,6 @@ class PocketUniAccountsViewModel @Inject constructor(
         }
     }
 
-    fun calibrateClock(accountId: String) {
-        viewModelScope.launch {
-            mutableUiState.update { it.copy(calibratingAccountId = accountId) }
-            when (val res = accountRepository.calibrateClock(accountId)) {
-                is AppResult.Success -> mutableUiState.update {
-                    it.copy(
-                        calibratingAccountId = null,
-                        statusMessage = PocketUniUiText.Resource(
-                            R.string.pocketuni_msg_clock_calibrated,
-                            listOf(res.data),
-                        ),
-                    )
-                }
-                is AppResult.Failure -> mutableUiState.update {
-                    it.copy(calibratingAccountId = null, statusMessage = res.error.toUiText())
-                }
-            }
-        }
-    }
-
     fun removeAccount(accountId: String) {
         viewModelScope.launch {
             grabCoordinator.stopTasksForAccount(accountId)
@@ -186,21 +195,25 @@ class PocketUniAccountsViewModel @Inject constructor(
     }
 
     private fun searchSchools(keyword: String, forceRefresh: Boolean) {
+        if (keyword.isBlank()) return
         schoolSearchJob?.cancel()
         schoolSearchJob = viewModelScope.launch {
             mutableUiState.update { it.copy(isLoadingSchools = true, schoolsError = null) }
             when (val res = accountRepository.searchSchools(keyword, forceRefresh = forceRefresh)) {
                 is AppResult.Success -> mutableUiState.update { cur ->
-                    if (cur.schoolQuery != keyword) return@update cur
+                    if (cur.schoolQuery != keyword || cur.selectedSchool != null) return@update cur
                     cur.copy(
                         schoolSuggestions = res.data.take(MAX_SCHOOL_SUGGESTIONS),
+                        hasSearchedSchools = true,
                         isLoadingSchools = false,
                         schoolsError = null,
                     )
                 }
                 is AppResult.Failure -> mutableUiState.update { cur ->
-                    if (cur.schoolQuery != keyword) return@update cur
+                    if (cur.schoolQuery != keyword || cur.selectedSchool != null) return@update cur
                     cur.copy(
+                        schoolSuggestions = emptyList(),
+                        hasSearchedSchools = false,
                         isLoadingSchools = false,
                         schoolsError = res.error.toUiText(),
                     )

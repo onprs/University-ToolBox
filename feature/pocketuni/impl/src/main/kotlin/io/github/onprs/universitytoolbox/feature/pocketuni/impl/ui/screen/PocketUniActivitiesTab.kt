@@ -46,8 +46,12 @@ import io.github.onprs.universitytoolbox.core.ui.ErrorStateView
 import io.github.onprs.universitytoolbox.core.ui.LoadingStateView
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.R
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityFilterGroupDto
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityFilterOptionDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.components.PocketUniActivityCard
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.components.PocketUniCategoryDot
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.CATEGORY_FILTER_KEY
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.PocketUniHomeUiState
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.SUB_CATEGORY_FILTER_KEY
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.ui.viewmodel.asString
 
 @Composable
@@ -60,19 +64,44 @@ internal fun PocketUniActivitiesTab(
     onOpenActivity: (Long, String) -> Unit,
 ) {
     var showFilterDialog by remember { mutableStateOf(false) }
-    val supportedGroups = state.supportedFilterGroups
+    val moreGroups = state.moreFilterGroups
+    val moreGroupKeys = remember(moreGroups) { moreGroups.mapTo(HashSet()) { it.key } }
 
     Column(modifier = Modifier.fillMaxSize()) {
         ActivitySearchAndFilterBar(
             state = state,
-            hasMoreFilters = supportedGroups.isNotEmpty(),
+            moreGroups = moreGroups,
             onSearchChange = onSearchChange,
             onSearchSubmit = onSearchSubmit,
+            onSelectCategory = { categoryId ->
+                val updated = state.selectedFilters
+                    .minus(CATEGORY_FILTER_KEY)
+                    .let { base ->
+                        if (SUB_CATEGORY_FILTER_KEY !in moreGroupKeys) {
+                            base.minus(SUB_CATEGORY_FILTER_KEY)
+                        } else {
+                            base
+                        }
+                    }
+                    .let { base -> if (categoryId != null) base + (CATEGORY_FILTER_KEY to categoryId) else base }
+                onUpdateFilters(state.statusFilter, state.sortOption, updated)
+            },
+            onSelectSubCategory = { subCategoryId ->
+                val updated = state.selectedFilters
+                    .minus(SUB_CATEGORY_FILTER_KEY)
+                    .let { base ->
+                        if (subCategoryId != null) base + (SUB_CATEGORY_FILTER_KEY to subCategoryId) else base
+                    }
+                onUpdateFilters(state.statusFilter, state.sortOption, updated)
+            },
             onSelectStatus = { status ->
                 onUpdateFilters(status, state.sortOption, state.selectedFilters)
             },
             onSelectSort = { sort ->
                 onUpdateFilters(state.statusFilter, sort, state.selectedFilters)
+            },
+            onRemoveDynamicFilter = { key ->
+                onUpdateFilters(state.statusFilter, state.sortOption, state.selectedFilters - key)
             },
             onOpenMoreFilters = { showFilterDialog = true },
         )
@@ -86,13 +115,15 @@ internal fun PocketUniActivitiesTab(
         )
     }
 
-    if (showFilterDialog && supportedGroups.isNotEmpty()) {
+    if (showFilterDialog && moreGroups.isNotEmpty()) {
+        val currentMoreFilters = state.selectedFilters.filterKeys { it in moreGroupKeys }
         ActivityDynamicFilterDialog(
-            groups = supportedGroups,
-            selectedFilters = state.selectedFilters,
-            onApply = { filters ->
+            groups = moreGroups,
+            selectedFilters = currentMoreFilters,
+            onApply = { updatedMore ->
                 showFilterDialog = false
-                onUpdateFilters(state.statusFilter, state.sortOption, filters)
+                val preservedTopFilters = state.selectedFilters.filterKeys { it !in moreGroupKeys }
+                onUpdateFilters(state.statusFilter, state.sortOption, preservedTopFilters + updatedMore)
             },
             onDismiss = { showFilterDialog = false },
         )
@@ -107,6 +138,7 @@ private fun ActivitiesResultContent(
     onOpenActivity: (Long, String) -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val categoryOrder = state.creditCategoryOrder
     when {
         state.isLoadingActivities && state.activities.isEmpty() -> LoadingStateView(modifier = modifier)
         state.activitiesError != null && state.activities.isEmpty() -> ErrorStateView(
@@ -128,9 +160,13 @@ private fun ActivitiesResultContent(
             verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
         ) {
             itemsIndexed(state.activities, key = { idx, item -> "act_${idx}_${item.id}" }) { _, item ->
+                val categoryLabel = state.activityCategories[item.id]?.displayLabel.orEmpty()
                 PocketUniActivityCard(
                     item = item,
                     onClick = { onOpenActivity(item.id, item.name) },
+                    categoryLabel = categoryLabel,
+                    categoryOrder = categoryOrder,
+                    creditUnit = state.creditUnit,
                 )
             }
             state.activitiesError?.let { errorText ->
@@ -180,11 +216,14 @@ internal fun PaginationErrorRow(message: String, onRetry: () -> Unit) {
 @Composable
 private fun ActivitySearchAndFilterBar(
     state: PocketUniHomeUiState,
-    hasMoreFilters: Boolean,
+    moreGroups: List<PuActivityFilterGroupDto>,
     onSearchChange: (String) -> Unit,
     onSearchSubmit: () -> Unit,
+    onSelectCategory: (Long?) -> Unit,
+    onSelectSubCategory: (Long?) -> Unit,
     onSelectStatus: (Int) -> Unit,
     onSelectSort: (Int) -> Unit,
+    onRemoveDynamicFilter: (String) -> Unit,
     onOpenMoreFilters: () -> Unit,
 ) {
     Column(
@@ -193,64 +232,214 @@ private fun ActivitySearchAndFilterBar(
             .padding(horizontal = ToolboxSpacing.medium, vertical = ToolboxSpacing.extraSmall),
         verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall),
     ) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OutlinedTextField(
-                value = state.searchKeyword,
-                onValueChange = onSearchChange,
-                placeholder = { Text(stringResource(R.string.pocketuni_search_activity_hint)) },
-                singleLine = true,
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
-                trailingIcon = {
-                    IconButton(onClick = onSearchSubmit) {
-                        Icon(Icons.Outlined.Search, contentDescription = null)
-                    }
-                },
-                modifier = Modifier.weight(1f),
+        ActivitySearchInputRow(
+            keyword = state.searchKeyword,
+            hasMoreFilters = moreGroups.isNotEmpty(),
+            activeFilterCount = state.activeMoreFilterCount,
+            onSearchChange = onSearchChange,
+            onSearchSubmit = onSearchSubmit,
+            onOpenMoreFilters = onOpenMoreFilters,
+        )
+        if (state.creditCategoryOptions.isNotEmpty()) {
+            ActivityCreditCategoryRow(
+                options = state.creditCategoryOptions,
+                selectedCategoryId = state.selectedFilters[CATEGORY_FILTER_KEY],
+                categoryOrder = state.creditCategoryOrder,
+                onSelectCategory = onSelectCategory,
             )
-            if (hasMoreFilters) {
-                IconButton(onClick = onOpenMoreFilters) {
-                    Icon(
-                        imageVector = Icons.Outlined.FilterList,
-                        contentDescription = stringResource(R.string.pocketuni_filter_more),
-                    )
+        }
+        if (state.subCategoryOptions.isNotEmpty()) {
+            ActivitySubCategoryRow(
+                options = state.subCategoryOptions,
+                selectedSubCategoryId = state.selectedFilters[SUB_CATEGORY_FILTER_KEY],
+                onSelectSubCategory = onSelectSubCategory,
+            )
+        }
+        ActivityPresetChipRows(
+            statusFilter = state.statusFilter,
+            sortOption = state.sortOption,
+            onSelectStatus = onSelectStatus,
+            onSelectSort = onSelectSort,
+        )
+        ActivityActiveDynamicFilterRow(
+            moreGroups = moreGroups,
+            selectedFilters = state.selectedFilters,
+            onRemoveDynamicFilter = onRemoveDynamicFilter,
+        )
+    }
+}
+
+@Composable
+private fun ActivityCreditCategoryRow(
+    options: List<PuActivityFilterOptionDto>,
+    selectedCategoryId: Long?,
+    categoryOrder: List<String>,
+    onSelectCategory: (Long?) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+        item(key = "cat_all") {
+            FilterChip(
+                selected = selectedCategoryId == null,
+                onClick = { if (selectedCategoryId != null) onSelectCategory(null) },
+                label = { Text(stringResource(R.string.pocketuni_category_all)) },
+            )
+        }
+        itemsIndexed(
+            options,
+            key = { idx, opt -> "cat_${idx}_${opt.effectiveIdForGroup(CATEGORY_FILTER_KEY)}" },
+        ) { _, opt ->
+            val optId = opt.effectiveIdForGroup(CATEGORY_FILTER_KEY)
+            val isSelected = selectedCategoryId == optId
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSelectCategory(if (isSelected) null else optId) },
+                leadingIcon = {
+                    PocketUniCategoryDot(categoryName = opt.name, categoryOrder = categoryOrder)
+                },
+                label = { Text(opt.name) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivitySubCategoryRow(
+    options: List<PuActivityFilterOptionDto>,
+    selectedSubCategoryId: Long?,
+    onSelectSubCategory: (Long?) -> Unit,
+) {
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+        item(key = "subcat_all") {
+            FilterChip(
+                selected = selectedSubCategoryId == null,
+                onClick = { if (selectedSubCategoryId != null) onSelectSubCategory(null) },
+                label = { Text(stringResource(R.string.pocketuni_subcategory_all)) },
+            )
+        }
+        itemsIndexed(
+            options,
+            key = { idx, opt -> "subcat_${idx}_${opt.effectiveIdForGroup(SUB_CATEGORY_FILTER_KEY)}" },
+        ) { _, opt ->
+            val optId = opt.effectiveIdForGroup(SUB_CATEGORY_FILTER_KEY)
+            val isSelected = selectedSubCategoryId == optId
+            FilterChip(
+                selected = isSelected,
+                onClick = { onSelectSubCategory(if (isSelected) null else optId) },
+                label = { Text(opt.name) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivitySearchInputRow(
+    keyword: String,
+    hasMoreFilters: Boolean,
+    activeFilterCount: Int,
+    onSearchChange: (String) -> Unit,
+    onSearchSubmit: () -> Unit,
+    onOpenMoreFilters: () -> Unit,
+) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        OutlinedTextField(
+            value = keyword,
+            onValueChange = onSearchChange,
+            placeholder = { Text(stringResource(R.string.pocketuni_search_activity_hint)) },
+            singleLine = true,
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+            keyboardActions = KeyboardActions(onSearch = { onSearchSubmit() }),
+            trailingIcon = {
+                IconButton(onClick = onSearchSubmit) {
+                    Icon(Icons.Outlined.Search, contentDescription = null)
                 }
-            }
-        }
-
-        val statusOptions = listOf(
-            0 to R.string.pocketuni_filter_all,
-            1 to R.string.pocketuni_filter_upcoming,
-            2 to R.string.pocketuni_filter_ongoing,
-            3 to R.string.pocketuni_filter_ended,
+            },
+            modifier = Modifier.weight(1f),
         )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
-            items(statusOptions, key = { it.first }) { (code, labelRes) ->
-                FilterChip(
-                    selected = state.statusFilter == code,
-                    onClick = { onSelectStatus(code) },
-                    label = { Text(stringResource(labelRes)) },
-                )
-            }
+        if (hasMoreFilters) {
+            FilterChip(
+                selected = activeFilterCount > 0,
+                onClick = onOpenMoreFilters,
+                leadingIcon = {
+                    Icon(imageVector = Icons.Outlined.FilterList, contentDescription = null)
+                },
+                label = {
+                    val text = if (activeFilterCount == 0) {
+                        stringResource(R.string.pocketuni_filter_more)
+                    } else {
+                        stringResource(R.string.pocketuni_filter_more_count, activeFilterCount)
+                    }
+                    Text(text)
+                },
+            )
         }
+    }
+}
 
-        val sortOptions = listOf(
-            0 to R.string.pocketuni_sort_default,
-            1 to R.string.pocketuni_sort_starting_soon,
-            2 to R.string.pocketuni_sort_popular,
-        )
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
-            items(sortOptions, key = { it.first }) { (code, labelRes) ->
-                FilterChip(
-                    selected = state.sortOption == code,
-                    onClick = { onSelectSort(code) },
-                    label = { Text(stringResource(labelRes)) },
-                )
-            }
+@Composable
+private fun ActivityPresetChipRows(
+    statusFilter: Int,
+    sortOption: Int,
+    onSelectStatus: (Int) -> Unit,
+    onSelectSort: (Int) -> Unit,
+) {
+    val statusOptions = listOf(
+        0 to R.string.pocketuni_filter_all,
+        1 to R.string.pocketuni_filter_upcoming,
+        2 to R.string.pocketuni_filter_ongoing,
+        3 to R.string.pocketuni_filter_ended,
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+        items(statusOptions, key = { it.first }) { (code, labelRes) ->
+            FilterChip(
+                selected = statusFilter == code,
+                onClick = { onSelectStatus(code) },
+                label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
+    val sortOptions = listOf(
+        0 to R.string.pocketuni_sort_default,
+        1 to R.string.pocketuni_sort_starting_soon,
+        2 to R.string.pocketuni_sort_popular,
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+        items(sortOptions, key = { it.first }) { (code, labelRes) ->
+            FilterChip(
+                selected = sortOption == code,
+                onClick = { onSelectSort(code) },
+                label = { Text(stringResource(labelRes)) },
+            )
+        }
+    }
+}
+
+@Composable
+private fun ActivityActiveDynamicFilterRow(
+    moreGroups: List<PuActivityFilterGroupDto>,
+    selectedFilters: Map<String, Long>,
+    onRemoveDynamicFilter: (String) -> Unit,
+) {
+    val activeLabels = remember(moreGroups, selectedFilters) {
+        selectedFilters.mapNotNull { (key, optId) ->
+            val group = moreGroups.firstOrNull { it.key == key } ?: return@mapNotNull null
+            val option = group.infoList.firstOrNull { it.effectiveIdForGroup(key) == optId }
+            val optionName = option?.name?.takeIf { it.isNotBlank() } ?: return@mapNotNull null
+            val groupName = group.name.takeIf { it.isNotBlank() }
+            key to if (groupName != null) "$groupName：$optionName" else optionName
+        }
+    }
+    if (activeLabels.isEmpty()) return
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
+        items(activeLabels, key = { it.first }) { (key, label) ->
+            FilterChip(
+                selected = true,
+                onClick = { onRemoveDynamicFilter(key) },
+                label = { Text("$label ×") },
+            )
         }
     }
 }

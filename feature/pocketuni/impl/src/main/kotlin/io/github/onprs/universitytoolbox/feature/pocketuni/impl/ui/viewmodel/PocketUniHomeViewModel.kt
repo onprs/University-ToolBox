@@ -6,6 +6,7 @@ import dagger.hilt.android.lifecycle.HiltViewModel
 import io.github.onprs.universitytoolbox.core.common.result.AppResult
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.R
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityFilterGroupDto
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityFilterOptionDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityListItemDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityListQueryDto
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.engine.PuActivityListResultDto
@@ -22,10 +23,13 @@ import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.local.Pocke
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.data.local.PocketUniGrabTaskEntity
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniAccessGuard
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniAccountRepository
+import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniActivityCategoryInfo
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniActivityRepository
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniCreditRepository
 import io.github.onprs.universitytoolbox.feature.pocketuni.impl.domain.PocketUniGrabCoordinator
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -56,9 +60,12 @@ enum class PocketUniCreditSubTab {
     APPLY,
 }
 
+internal const val CATEGORY_FILTER_KEY = "categorys"
+internal const val SUB_CATEGORY_FILTER_KEY = "subCategoryId"
+
 internal val SUPPORTED_ACTIVITY_FILTER_KEYS: Set<String> = setOf(
-    "categorys",
-    "subCategoryId",
+    CATEGORY_FILTER_KEY,
+    SUB_CATEGORY_FILTER_KEY,
     "cids",
     "oids",
     "allowYears",
@@ -70,6 +77,8 @@ data class PocketUniHomeUiState(
     val selectedTab: PocketUniHomeTab = PocketUniHomeTab.ACTIVITIES,
     val accounts: List<PocketUniAccountEntity> = emptyList(),
     val selectedAccount: PocketUniAccountEntity? = null,
+    val creditUnit: String = "",
+    val activityCategories: Map<Long, PocketUniActivityCategoryInfo> = emptyMap(),
     // 活动广场状态（严格对齐上游协议：status 0=全部/1=未开始/2=进行中/3=已结束，sort 0=综合/1=即将开始/2=最热）
     val searchKeyword: String = "",
     val statusFilter: Int = 0,
@@ -100,19 +109,39 @@ data class PocketUniHomeUiState(
     val creditActivities: List<PuCreditActivityRecordDto> = emptyList(),
     val creditActivityPage: Int = 1,
     val creditActivityTotalPages: Int = 1,
+    val selectedActivityCreditModuleName: String? = null,
+    val selectedActivityCreditModuleIds: List<Long> = emptyList(),
     val creditApplies: List<JsonObject> = emptyList(),
     val creditApplyPage: Int = 1,
     val creditApplyTotalPages: Int = 1,
+    val selectedApplyCreditModuleName: String? = null,
+    val selectedApplyCreditModuleIds: List<Long> = emptyList(),
     val isLoadingCredits: Boolean = false,
-    val isLoadingMoreCredits: Boolean = false,
+    val isLoadingCreditActivities: Boolean = false,
+    val isLoadingMoreCreditActivities: Boolean = false,
+    val isLoadingCreditApplies: Boolean = false,
+    val isLoadingMoreCreditApplies: Boolean = false,
     val creditsError: PocketUniUiText? = null,
     // 自动抢活动状态
     val grabTasks: List<PocketUniGrabTaskEntity> = emptyList(),
     val inspectingTaskId: String? = null,
     val inspectingEvents: List<PocketUniGrabEventEntity> = emptyList(),
-    val isCalibratingClock: Boolean = false,
     val statusMessage: PocketUniUiText? = null,
 ) {
+    val isLoadingCreditRecords: Boolean
+        get() = if (creditSubTab == PocketUniCreditSubTab.ACTIVITY) {
+            isLoadingCreditActivities
+        } else {
+            isLoadingCreditApplies
+        }
+
+    val isLoadingMoreCredits: Boolean
+        get() = if (creditSubTab == PocketUniCreditSubTab.ACTIVITY) {
+            isLoadingMoreCreditActivities
+        } else {
+            isLoadingMoreCreditApplies
+        }
+
     val hasMoreActivities: Boolean
         get() = activityPage < activityTotalPages
 
@@ -126,9 +155,52 @@ data class PocketUniHomeUiState(
         get() = creditApplyPage < creditApplyTotalPages
 
     val supportedFilterGroups: List<PuActivityFilterGroupDto>
-        get() = filterGroups.filter { group ->
-            group.key in SUPPORTED_ACTIVITY_FILTER_KEYS &&
-                group.infoList.any { opt -> opt.effectiveIdForGroup(group.key) > 0L }
+        get() = filterGroups.mapNotNull { group ->
+            if (group.key !in SUPPORTED_ACTIVITY_FILTER_KEYS) return@mapNotNull null
+            val validOptions = group.infoList
+                .filter { opt -> opt.effectiveIdForGroup(group.key) > 0L && opt.name.isNotBlank() }
+                .distinctBy { opt -> opt.effectiveIdForGroup(group.key) }
+            if (validOptions.isEmpty()) null else group.copy(infoList = validOptions)
+        }
+
+    val creditCategoryOptions: List<PuActivityFilterOptionDto>
+        get() = filterGroups
+            .firstOrNull { it.key == CATEGORY_FILTER_KEY }
+            ?.infoList
+            ?.filter { it.effectiveIdForGroup(CATEGORY_FILTER_KEY) > 0L && it.name.isNotBlank() }
+            ?.distinctBy { it.effectiveIdForGroup(CATEGORY_FILTER_KEY) }
+            .orEmpty()
+
+    val subCategoryOptions: List<PuActivityFilterOptionDto>
+        get() {
+            val selectedCategoryId = selectedFilters[CATEGORY_FILTER_KEY] ?: return emptyList()
+            val selectedCategory = creditCategoryOptions.firstOrNull {
+                it.effectiveIdForGroup(CATEGORY_FILTER_KEY) == selectedCategoryId
+            } ?: return emptyList()
+            return selectedCategory.infoList
+                .filter { it.effectiveIdForGroup(SUB_CATEGORY_FILTER_KEY) > 0L && it.name.isNotBlank() }
+                .distinctBy { it.effectiveIdForGroup(SUB_CATEGORY_FILTER_KEY) }
+        }
+
+    val creditCategoryOrder: List<String>
+        get() = creditCategoryOptions.map { it.name.trim() }
+            .ifEmpty { activityCreditModules?.list?.map { it.name.trim() }.orEmpty() }
+
+    val moreFilterGroups: List<PuActivityFilterGroupDto>
+        get() {
+            val hideSubGroup = subCategoryOptions.isNotEmpty() ||
+                creditCategoryOptions.any { opt ->
+                    opt.infoList.any { child -> child.effectiveIdForGroup(SUB_CATEGORY_FILTER_KEY) > 0L }
+                }
+            return supportedFilterGroups.filter { group ->
+                group.key != CATEGORY_FILTER_KEY && (!hideSubGroup || group.key != SUB_CATEGORY_FILTER_KEY)
+            }
+        }
+
+    val activeMoreFilterCount: Int
+        get() {
+            val moreKeys = moreFilterGroups.mapTo(HashSet()) { it.key }
+            return selectedFilters.keys.count { it in moreKeys }
         }
 }
 
@@ -145,11 +217,17 @@ class PocketUniHomeViewModel @Inject constructor(
 
     private var grabTasksJob: Job? = null
     private var inspectEventsJob: Job? = null
+    private var categoryObserveJob: Job? = null
+    private var creditUnitJob: Job? = null
     private var activitiesJob: Job? = null
+    private val activityEnrichJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private var filtersJob: Job? = null
     private var mineJob: Job? = null
+    private val mineEnrichJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private var creditsJob: Job? = null
-    private var creditLoadMoreJob: Job? = null
+    private var creditActivityRecordsJob: Job? = null
+    private var creditApplyRecordsJob: Job? = null
+    private val creditEnrichJobs: MutableSet<Job> = ConcurrentHashMap.newKeySet()
     private var lastAccountId: String? = null
 
     init {
@@ -227,6 +305,9 @@ class PocketUniHomeViewModel @Inject constructor(
         if (!resetPage && (snapshot.isLoadingActivities || !snapshot.hasMoreActivities)) return
         val nextPage = if (resetPage) 1 else snapshot.activityPage + 1
         activitiesJob?.cancel()
+        if (resetPage) {
+            cancelEnrichJobs(activityEnrichJobs)
+        }
         activitiesJob = viewModelScope.launch {
             mutableUiState.update {
                 it.copy(
@@ -235,19 +316,28 @@ class PocketUniHomeViewModel @Inject constructor(
                     isActivitiesPaginationError = false,
                 )
             }
-            val query = buildActivityQuery(mutableUiState.value, nextPage)
+            val currentState = mutableUiState.value
+            val query = buildActivityQuery(currentState, nextPage)
             when (val res = activityRepository.listActivities(accountId, query)) {
-                is AppResult.Success -> mutableUiState.update { cur ->
-                    if (cur.selectedAccount?.id != accountId) return@update cur
-                    val merged = (if (resetPage) res.data.list else cur.activities + res.data.list)
-                        .distinctBy { it.id }
-                    cur.copy(
-                        activities = merged,
-                        activityPage = res.data.pageInfo.page.coerceAtLeast(nextPage),
-                        activityTotalPages = res.data.pageInfo.total.coerceAtLeast(1),
-                        isLoadingActivities = false,
-                        activitiesError = null,
-                        isActivitiesPaginationError = false,
+                is AppResult.Success -> {
+                    mutableUiState.update { cur ->
+                        if (cur.selectedAccount?.id != accountId) return@update cur
+                        val merged = (if (resetPage) res.data.list else cur.activities + res.data.list)
+                            .distinctBy { it.id }
+                        cur.copy(
+                            activities = merged,
+                            activityPage = res.data.pageInfo.page.coerceAtLeast(nextPage),
+                            activityTotalPages = res.data.pageInfo.total.coerceAtLeast(1),
+                            isLoadingActivities = false,
+                            activitiesError = null,
+                            isActivitiesPaginationError = false,
+                        )
+                    }
+                    syncLoadedActivitiesCategories(
+                        accountId = accountId,
+                        selectedFilters = currentState.selectedFilters,
+                        activityIds = res.data.list.map { it.id },
+                        replaceRunningEnrich = resetPage,
                     )
                 }
                 is AppResult.Failure -> mutableUiState.update { cur ->
@@ -291,15 +381,85 @@ class PocketUniHomeViewModel @Inject constructor(
         mutableUiState.update { it.copy(creditSubTab = subTab) }
     }
 
+    fun selectCreditModuleFilter(moduleName: String?, moduleIds: List<Long>) {
+        val state = mutableUiState.value
+        val accountId = state.selectedAccount?.id ?: return
+        val subTab = state.creditSubTab
+        val currentName = if (subTab == PocketUniCreditSubTab.ACTIVITY) {
+            state.selectedActivityCreditModuleName
+        } else {
+            state.selectedApplyCreditModuleName
+        }
+        val toggleOff = moduleName.isNullOrBlank() || moduleName == currentName || moduleIds.isEmpty()
+        val nextName = if (toggleOff) null else moduleName
+        val nextIds = if (toggleOff) emptyList() else moduleIds
+        if (subTab == PocketUniCreditSubTab.ACTIVITY) {
+            reloadActivityCreditRecords(accountId, nextName, nextIds)
+        } else {
+            reloadApplyCreditRecords(accountId, nextName, nextIds)
+        }
+    }
+
+    private fun reloadActivityCreditRecords(accountId: String, nextName: String?, nextIds: List<Long>) {
+        creditActivityRecordsJob?.cancel()
+        cancelEnrichJobs(creditEnrichJobs)
+        creditActivityRecordsJob = viewModelScope.launch {
+            mutableUiState.update {
+                it.copy(
+                    selectedActivityCreditModuleName = nextName,
+                    selectedActivityCreditModuleIds = nextIds,
+                    isLoadingCreditActivities = true,
+                    isLoadingMoreCreditActivities = false,
+                )
+            }
+            val res = creditRepository.listCreditActivities(accountId, page = 1, moduleIds = nextIds)
+            mutableUiState.update { cur -> reduceCreditActivityReset(cur, accountId, nextIds, res) }
+            if (res is AppResult.Success && mutableUiState.value.selectedActivityCreditModuleIds == nextIds) {
+                syncCreditRecordCategories(
+                    accountId = accountId,
+                    moduleName = nextName,
+                    moduleIds = nextIds,
+                    activityIds = res.data.list.map { it.id },
+                    replaceRunningEnrich = true,
+                )
+            }
+        }
+    }
+
+    private fun reloadApplyCreditRecords(accountId: String, nextName: String?, nextIds: List<Long>) {
+        creditApplyRecordsJob?.cancel()
+        creditApplyRecordsJob = viewModelScope.launch {
+            mutableUiState.update {
+                it.copy(
+                    selectedApplyCreditModuleName = nextName,
+                    selectedApplyCreditModuleIds = nextIds,
+                    isLoadingCreditApplies = true,
+                    isLoadingMoreCreditApplies = false,
+                )
+            }
+            val res = creditRepository.listCreditApplies(accountId, page = 1, moduleIds = nextIds)
+            mutableUiState.update { cur -> reduceCreditApplyReset(cur, accountId, nextIds, res) }
+        }
+    }
+
     fun refreshCredits() {
-        val accountId = mutableUiState.value.selectedAccount?.id ?: return
+        val snapshot = mutableUiState.value
+        val accountId = snapshot.selectedAccount?.id ?: return
+        val actModuleIds = snapshot.selectedActivityCreditModuleIds
+        val actModuleName = snapshot.selectedActivityCreditModuleName
+        val applyModuleIds = snapshot.selectedApplyCreditModuleIds
         creditsJob?.cancel()
-        creditLoadMoreJob?.cancel()
+        creditActivityRecordsJob?.cancel()
+        creditApplyRecordsJob?.cancel()
+        cancelEnrichJobs(creditEnrichJobs)
         creditsJob = viewModelScope.launch {
             mutableUiState.update {
                 it.copy(
                     isLoadingCredits = true,
-                    isLoadingMoreCredits = false,
+                    isLoadingCreditActivities = false,
+                    isLoadingMoreCreditActivities = false,
+                    isLoadingCreditApplies = false,
+                    isLoadingMoreCreditApplies = false,
                     creditsError = null,
                 )
             }
@@ -307,8 +467,12 @@ class PocketUniHomeViewModel @Inject constructor(
             val statsDeferred = async { creditRepository.getHomeStats(accountId) }
             val actModDeferred = async { creditRepository.getActivityModules(accountId) }
             val applyModDeferred = async { creditRepository.getApplyModules(accountId) }
-            val actHistDeferred = async { creditRepository.listCreditActivities(accountId, page = 1) }
-            val applyHistDeferred = async { creditRepository.listCreditApplies(accountId, page = 1) }
+            val actHistDeferred = async {
+                creditRepository.listCreditActivities(accountId, page = 1, moduleIds = actModuleIds)
+            }
+            val applyHistDeferred = async {
+                creditRepository.listCreditApplies(accountId, page = 1, moduleIds = applyModuleIds)
+            }
 
             val overview = overviewDeferred.await()
             val stats = statsDeferred.await()
@@ -317,26 +481,27 @@ class PocketUniHomeViewModel @Inject constructor(
             val actHist = actHistDeferred.await()
             val applyHist = applyHistDeferred.await()
 
-            val firstFailure = listOf(overview, actMods, actHist)
-                .filterIsInstance<AppResult.Failure>()
-                .firstOrNull()
             mutableUiState.update { cur ->
-                if (cur.selectedAccount?.id != accountId) return@update cur
-                val actPageInfo = (actHist as? AppResult.Success)?.data?.pageInfo
-                val applyPageInfo = (applyHist as? AppResult.Success)?.data?.pageInfo
-                cur.copy(
-                    homeStats = (stats as? AppResult.Success)?.data ?: cur.homeStats,
-                    creditOverview = (overview as? AppResult.Success)?.data ?: cur.creditOverview,
-                    activityCreditModules = (actMods as? AppResult.Success)?.data ?: cur.activityCreditModules,
-                    applyCreditModules = (applyMods as? AppResult.Success)?.data ?: cur.applyCreditModules,
-                    creditActivities = (actHist as? AppResult.Success)?.data?.list ?: cur.creditActivities,
-                    creditActivityPage = actPageInfo?.page?.coerceAtLeast(1) ?: cur.creditActivityPage,
-                    creditActivityTotalPages = actPageInfo?.total?.coerceAtLeast(1) ?: cur.creditActivityTotalPages,
-                    creditApplies = (applyHist as? AppResult.Success)?.data?.list ?: cur.creditApplies,
-                    creditApplyPage = applyPageInfo?.page?.coerceAtLeast(1) ?: cur.creditApplyPage,
-                    creditApplyTotalPages = applyPageInfo?.total?.coerceAtLeast(1) ?: cur.creditApplyTotalPages,
-                    isLoadingCredits = false,
-                    creditsError = if (overview is AppResult.Failure) firstFailure?.error?.toUiText() else null,
+                reduceCreditsRefresh(
+                    cur = cur,
+                    accountId = accountId,
+                    expectedActModuleIds = actModuleIds,
+                    expectedApplyModuleIds = applyModuleIds,
+                    overview = overview,
+                    stats = stats,
+                    actMods = actMods,
+                    applyMods = applyMods,
+                    actHist = actHist,
+                    applyHist = applyHist,
+                )
+            }
+            if (actHist is AppResult.Success && mutableUiState.value.selectedActivityCreditModuleIds == actModuleIds) {
+                syncCreditRecordCategories(
+                    accountId = accountId,
+                    moduleName = actModuleName,
+                    moduleIds = actModuleIds,
+                    activityIds = actHist.data.list.map { it.id },
+                    replaceRunningEnrich = true,
                 )
             }
         }
@@ -345,46 +510,41 @@ class PocketUniHomeViewModel @Inject constructor(
     fun loadMoreCreditRecords() {
         val state = mutableUiState.value
         val accountId = state.selectedAccount?.id ?: return
-        if (state.isLoadingMoreCredits || state.isLoadingCredits) return
-        val subTab = state.creditSubTab
-        val canLoad = if (subTab == PocketUniCreditSubTab.ACTIVITY) {
-            state.hasMoreCreditActivities
-        } else {
-            state.hasMoreCreditApplies
-        }
-        if (!canLoad) return
-        creditLoadMoreJob?.cancel()
-        creditLoadMoreJob = viewModelScope.launch {
-            mutableUiState.update { it.copy(isLoadingMoreCredits = true) }
-            if (subTab == PocketUniCreditSubTab.ACTIVITY) {
-                val nextPage = state.creditActivityPage + 1
-                val res = creditRepository.listCreditActivities(accountId, page = nextPage)
-                mutableUiState.update { cur -> reduceCreditActivityPage(cur, accountId, nextPage, res) }
-            } else {
-                val nextPage = state.creditApplyPage + 1
-                val res = creditRepository.listCreditApplies(accountId, page = nextPage)
-                mutableUiState.update { cur -> reduceCreditApplyPage(cur, accountId, nextPage, res) }
+        if (state.isLoadingCredits) return
+        if (state.creditSubTab == PocketUniCreditSubTab.ACTIVITY) {
+            val busy = state.isLoadingCreditActivities || state.isLoadingMoreCreditActivities
+            if (busy || !state.hasMoreCreditActivities) {
+                return
             }
-        }
-    }
-
-    fun calibrateClock() {
-        val accountId = mutableUiState.value.selectedAccount?.id ?: return
-        viewModelScope.launch {
-            mutableUiState.update { it.copy(isCalibratingClock = true) }
-            when (val res = accountRepository.calibrateClock(accountId)) {
-                is AppResult.Success -> mutableUiState.update {
-                    it.copy(
-                        isCalibratingClock = false,
-                        statusMessage = PocketUniUiText.Resource(
-                            R.string.pocketuni_msg_clock_calibrated,
-                            listOf(res.data),
-                        ),
+            val nextPage = state.creditActivityPage + 1
+            val expectedIds = state.selectedActivityCreditModuleIds
+            val moduleName = state.selectedActivityCreditModuleName
+            creditActivityRecordsJob?.cancel()
+            creditActivityRecordsJob = viewModelScope.launch {
+                mutableUiState.update { it.copy(isLoadingMoreCreditActivities = true) }
+                val res = creditRepository.listCreditActivities(accountId, page = nextPage, moduleIds = expectedIds)
+                mutableUiState.update { cur -> reduceCreditActivityPage(cur, accountId, expectedIds, nextPage, res) }
+                if (res is AppResult.Success && mutableUiState.value.selectedActivityCreditModuleIds == expectedIds) {
+                    syncCreditRecordCategories(
+                        accountId = accountId,
+                        moduleName = moduleName,
+                        moduleIds = expectedIds,
+                        activityIds = res.data.list.map { it.id },
+                        replaceRunningEnrich = false,
                     )
                 }
-                is AppResult.Failure -> mutableUiState.update {
-                    it.copy(isCalibratingClock = false, statusMessage = res.error.toUiText())
-                }
+            }
+        } else {
+            if (state.isLoadingCreditApplies || state.isLoadingMoreCreditApplies || !state.hasMoreCreditApplies) {
+                return
+            }
+            val nextPage = state.creditApplyPage + 1
+            val expectedIds = state.selectedApplyCreditModuleIds
+            creditApplyRecordsJob?.cancel()
+            creditApplyRecordsJob = viewModelScope.launch {
+                mutableUiState.update { it.copy(isLoadingMoreCreditApplies = true) }
+                val res = creditRepository.listCreditApplies(accountId, page = nextPage, moduleIds = expectedIds)
+                mutableUiState.update { cur -> reduceCreditApplyPage(cur, accountId, expectedIds, nextPage, res) }
             }
         }
     }
@@ -430,14 +590,33 @@ class PocketUniHomeViewModel @Inject constructor(
     private fun onActiveAccountChanged(account: PocketUniAccountEntity?) {
         grabTasksJob?.cancel()
         inspectEventsJob?.cancel()
+        categoryObserveJob?.cancel()
+        creditUnitJob?.cancel()
         activitiesJob?.cancel()
+        cancelEnrichJobs(activityEnrichJobs)
         filtersJob?.cancel()
         mineJob?.cancel()
+        cancelEnrichJobs(mineEnrichJobs)
         creditsJob?.cancel()
-        creditLoadMoreJob?.cancel()
+        creditActivityRecordsJob?.cancel()
+        creditApplyRecordsJob?.cancel()
+        cancelEnrichJobs(creditEnrichJobs)
         mutableUiState.update { resetStateForAccountSwitch(it) }
         if (account == null) return
         val accountId = account.id
+        categoryObserveJob = viewModelScope.launch {
+            activityRepository.categoryCache.observeForAccount(accountId).collectLatest { categories ->
+                mutableUiState.update { cur ->
+                    if (cur.selectedAccount?.id == accountId) cur.copy(activityCategories = categories) else cur
+                }
+            }
+        }
+        creditUnitJob = viewModelScope.launch {
+            val unit = accountRepository.getCreditName(accountId)
+            mutableUiState.update { cur ->
+                if (cur.selectedAccount?.id == accountId) cur.copy(creditUnit = unit) else cur
+            }
+        }
         grabTasksJob = viewModelScope.launch {
             grabCoordinator.observeTasks(accountId).collectLatest { tasks ->
                 mutableUiState.update { cur ->
@@ -459,16 +638,21 @@ class PocketUniHomeViewModel @Inject constructor(
     private fun loadMineCategory(accountId: String, category: PocketUniMineCategory, resetPage: Boolean) {
         val nextPage = if (resetPage) 1 else mutableUiState.value.minePage + 1
         mineJob?.cancel()
+        if (resetPage) {
+            cancelEnrichJobs(mineEnrichJobs)
+        }
         mineJob = viewModelScope.launch {
             mutableUiState.update { it.copy(isLoadingMine = true, mineError = null, isMinePaginationError = false) }
-            when (category) {
+            val loadedIds = when (category) {
                 PocketUniMineCategory.JOINED -> {
                     val res = activityRepository.listMyActivities(accountId, page = nextPage)
                     mutableUiState.update { cur -> reduceMineJoinedResult(cur, accountId, resetPage, nextPage, res) }
+                    (res as? AppResult.Success)?.data?.list?.map { it.id }.orEmpty()
                 }
                 PocketUniMineCategory.CAN_SIGN -> {
                     val res = activityRepository.listCanSignActivities(accountId)
                     mutableUiState.update { cur -> reduceMineCanSignResult(cur, accountId, res) }
+                    (res as? AppResult.Success)?.data?.map { it.id }.orEmpty()
                 }
                 PocketUniMineCategory.COLLECTED,
                 PocketUniMineCategory.SIGN_IN_TODO,
@@ -478,9 +662,104 @@ class PocketUniHomeViewModel @Inject constructor(
                     mutableUiState.update { cur ->
                         reduceMinePagedResult(cur, accountId, category, resetPage, nextPage, res)
                     }
+                    (res as? AppResult.Success)?.data?.list?.map { it.id }.orEmpty()
+                }
+            }
+            if (loadedIds.isNotEmpty() && mutableUiState.value.selectedAccount?.id == accountId) {
+                launchEnrichJob(mineEnrichJobs) {
+                    activityRepository.enrichActivityCategories(accountId, loadedIds)
                 }
             }
         }
+    }
+
+    private fun syncLoadedActivitiesCategories(
+        accountId: String,
+        selectedFilters: Map<String, Long>,
+        activityIds: List<Long>,
+        replaceRunningEnrich: Boolean,
+    ) {
+        if (activityIds.isEmpty() || mutableUiState.value.selectedAccount?.id != accountId) return
+        val selectedCategoryId = selectedFilters[CATEGORY_FILTER_KEY]
+        val state = mutableUiState.value
+        val matchedCategory = selectedCategoryId?.let { catId ->
+            state.creditCategoryOptions.firstOrNull { it.effectiveIdForGroup(CATEGORY_FILTER_KEY) == catId }
+        }
+        if (matchedCategory != null) {
+            val selectedSubId = selectedFilters[SUB_CATEGORY_FILTER_KEY] ?: 0L
+            val subName = matchedCategory.infoList
+                .firstOrNull { it.effectiveIdForGroup(SUB_CATEGORY_FILTER_KEY) == selectedSubId }
+                ?.name
+                .orEmpty()
+            activityRepository.categoryCache.recordBatch(
+                accountId = accountId,
+                activityIds = activityIds,
+                info = PocketUniActivityCategoryInfo(
+                    categoryId = matchedCategory.effectiveIdForGroup(CATEGORY_FILTER_KEY),
+                    categoryName = matchedCategory.name.trim(),
+                    subCategoryId = selectedSubId,
+                    subCategoryName = subName.trim(),
+                ),
+            )
+            return
+        }
+        if (replaceRunningEnrich) {
+            cancelEnrichJobs(activityEnrichJobs)
+        }
+        launchEnrichJob(activityEnrichJobs) {
+            activityRepository.enrichActivityCategories(accountId, activityIds)
+        }
+    }
+
+    private fun syncCreditRecordCategories(
+        accountId: String,
+        moduleName: String?,
+        moduleIds: List<Long>,
+        activityIds: List<Long>,
+        replaceRunningEnrich: Boolean,
+    ) {
+        if (activityIds.isEmpty() || mutableUiState.value.selectedAccount?.id != accountId) return
+        val matchedModule = if (!moduleName.isNullOrBlank()) {
+            mutableUiState.value.activityCreditModules?.list?.firstOrNull { it.name == moduleName }
+        } else {
+            null
+        }
+        val isSingleExactCategory = !moduleName.isNullOrBlank() &&
+            moduleIds.size == 1 &&
+            matchedModule?.isOther != 1
+        if (isSingleExactCategory) {
+            activityRepository.categoryCache.recordBatchIfAbsent(
+                accountId = accountId,
+                activityIds = activityIds,
+                info = PocketUniActivityCategoryInfo(
+                    categoryId = moduleIds.first(),
+                    categoryName = moduleName.trim(),
+                ),
+            )
+            return
+        }
+        if (replaceRunningEnrich) {
+            cancelEnrichJobs(creditEnrichJobs)
+        }
+        launchEnrichJob(creditEnrichJobs) {
+            activityRepository.enrichActivityCategories(accountId, activityIds)
+        }
+    }
+
+    private fun cancelEnrichJobs(jobs: MutableSet<Job>) {
+        val snapshot = jobs.toList()
+        jobs.clear()
+        snapshot.forEach { it.cancel() }
+    }
+
+    private fun launchEnrichJob(jobs: MutableSet<Job>, block: suspend () -> Unit) {
+        lateinit var job: Job
+        job = viewModelScope.launch(start = CoroutineStart.LAZY) {
+            block()
+        }
+        jobs.add(job)
+        job.invokeOnCompletion { jobs.remove(job) }
+        job.start()
     }
 
     private suspend fun fetchPagedMineCategory(
@@ -495,39 +774,132 @@ class PocketUniHomeViewModel @Inject constructor(
     }
 }
 
+@Suppress("LongParameterList")
+private fun reduceCreditsRefresh(
+    cur: PocketUniHomeUiState,
+    accountId: String,
+    expectedActModuleIds: List<Long>,
+    expectedApplyModuleIds: List<Long>,
+    overview: AppResult<PuCreditOverviewDto>,
+    stats: AppResult<PuUserHomeStatsDto>,
+    actMods: AppResult<PuCreditModulesDto>,
+    applyMods: AppResult<PuCreditModulesDto>,
+    actHist: AppResult<PuCreditActivityHistoryDto>,
+    applyHist: AppResult<PuCreditApplyHistoryDto>,
+): PocketUniHomeUiState {
+    if (cur.selectedAccount?.id != accountId) return cur
+    val firstFailure = listOf(overview, actMods, actHist)
+        .filterIsInstance<AppResult.Failure>()
+        .firstOrNull()
+    val base = cur.copy(
+        homeStats = (stats as? AppResult.Success)?.data ?: cur.homeStats,
+        creditOverview = (overview as? AppResult.Success)?.data ?: cur.creditOverview,
+        activityCreditModules = (actMods as? AppResult.Success)?.data ?: cur.activityCreditModules,
+        applyCreditModules = (applyMods as? AppResult.Success)?.data ?: cur.applyCreditModules,
+        isLoadingCredits = false,
+        creditsError = if (overview is AppResult.Failure) firstFailure?.error?.toUiText() else null,
+    )
+    return applyCreditsHistories(base, expectedActModuleIds, expectedApplyModuleIds, actHist, applyHist)
+}
+
+private fun applyCreditsHistories(
+    base: PocketUniHomeUiState,
+    expectedActModuleIds: List<Long>,
+    expectedApplyModuleIds: List<Long>,
+    actHist: AppResult<PuCreditActivityHistoryDto>,
+    applyHist: AppResult<PuCreditApplyHistoryDto>,
+): PocketUniHomeUiState {
+    val withAct = if (base.selectedActivityCreditModuleIds == expectedActModuleIds && actHist is AppResult.Success) {
+        base.copy(
+            creditActivities = actHist.data.list,
+            creditActivityPage = actHist.data.pageInfo.page.coerceAtLeast(1),
+            creditActivityTotalPages = actHist.data.pageInfo.total.coerceAtLeast(1),
+        )
+    } else {
+        base
+    }
+    return if (withAct.selectedApplyCreditModuleIds == expectedApplyModuleIds && applyHist is AppResult.Success) {
+        withAct.copy(
+            creditApplies = applyHist.data.list,
+            creditApplyPage = applyHist.data.pageInfo.page.coerceAtLeast(1),
+            creditApplyTotalPages = applyHist.data.pageInfo.total.coerceAtLeast(1),
+        )
+    } else {
+        withAct
+    }
+}
+
+private fun reduceCreditActivityReset(
+    cur: PocketUniHomeUiState,
+    accountId: String,
+    expectedIds: List<Long>,
+    res: AppResult<PuCreditActivityHistoryDto>,
+): PocketUniHomeUiState {
+    if (cur.selectedAccount?.id != accountId || cur.selectedActivityCreditModuleIds != expectedIds) return cur
+    return when (res) {
+        is AppResult.Success -> cur.copy(
+            creditActivities = res.data.list,
+            creditActivityPage = res.data.pageInfo.page.coerceAtLeast(1),
+            creditActivityTotalPages = res.data.pageInfo.total.coerceAtLeast(1),
+            isLoadingCreditActivities = false,
+        )
+        is AppResult.Failure -> cur.copy(isLoadingCreditActivities = false, statusMessage = res.error.toUiText())
+    }
+}
+
+private fun reduceCreditApplyReset(
+    cur: PocketUniHomeUiState,
+    accountId: String,
+    expectedIds: List<Long>,
+    res: AppResult<PuCreditApplyHistoryDto>,
+): PocketUniHomeUiState {
+    if (cur.selectedAccount?.id != accountId || cur.selectedApplyCreditModuleIds != expectedIds) return cur
+    return when (res) {
+        is AppResult.Success -> cur.copy(
+            creditApplies = res.data.list,
+            creditApplyPage = res.data.pageInfo.page.coerceAtLeast(1),
+            creditApplyTotalPages = res.data.pageInfo.total.coerceAtLeast(1),
+            isLoadingCreditApplies = false,
+        )
+        is AppResult.Failure -> cur.copy(isLoadingCreditApplies = false, statusMessage = res.error.toUiText())
+    }
+}
+
 private fun reduceCreditActivityPage(
     cur: PocketUniHomeUiState,
     accountId: String,
+    expectedIds: List<Long>,
     nextPage: Int,
     res: AppResult<PuCreditActivityHistoryDto>,
 ): PocketUniHomeUiState {
-    if (cur.selectedAccount?.id != accountId) return cur
+    if (cur.selectedAccount?.id != accountId || cur.selectedActivityCreditModuleIds != expectedIds) return cur
     return when (res) {
         is AppResult.Success -> cur.copy(
             creditActivities = mergeCreditActivities(cur.creditActivities, res.data.list),
             creditActivityPage = res.data.pageInfo.page.coerceAtLeast(nextPage),
             creditActivityTotalPages = res.data.pageInfo.total.coerceAtLeast(1),
-            isLoadingMoreCredits = false,
+            isLoadingMoreCreditActivities = false,
         )
-        is AppResult.Failure -> cur.copy(isLoadingMoreCredits = false, statusMessage = res.error.toUiText())
+        is AppResult.Failure -> cur.copy(isLoadingMoreCreditActivities = false, statusMessage = res.error.toUiText())
     }
 }
 
 private fun reduceCreditApplyPage(
     cur: PocketUniHomeUiState,
     accountId: String,
+    expectedIds: List<Long>,
     nextPage: Int,
     res: AppResult<PuCreditApplyHistoryDto>,
 ): PocketUniHomeUiState {
-    if (cur.selectedAccount?.id != accountId) return cur
+    if (cur.selectedAccount?.id != accountId || cur.selectedApplyCreditModuleIds != expectedIds) return cur
     return when (res) {
         is AppResult.Success -> cur.copy(
             creditApplies = cur.creditApplies + res.data.list,
             creditApplyPage = res.data.pageInfo.page.coerceAtLeast(nextPage),
             creditApplyTotalPages = res.data.pageInfo.total.coerceAtLeast(1),
-            isLoadingMoreCredits = false,
+            isLoadingMoreCreditApplies = false,
         )
-        is AppResult.Failure -> cur.copy(isLoadingMoreCredits = false, statusMessage = res.error.toUiText())
+        is AppResult.Failure -> cur.copy(isLoadingMoreCreditApplies = false, statusMessage = res.error.toUiText())
     }
 }
 
@@ -636,6 +1008,8 @@ private fun buildActivityQuery(state: PocketUniHomeUiState, page: Int): PuActivi
 )
 
 private fun resetStateForAccountSwitch(state: PocketUniHomeUiState): PocketUniHomeUiState = state.copy(
+    creditUnit = "",
+    activityCategories = emptyMap(),
     activities = emptyList(),
     activityPage = 1,
     activityTotalPages = 1,
@@ -654,11 +1028,18 @@ private fun resetStateForAccountSwitch(state: PocketUniHomeUiState): PocketUniHo
     creditActivities = emptyList(),
     creditActivityPage = 1,
     creditActivityTotalPages = 1,
+    selectedActivityCreditModuleName = null,
+    selectedActivityCreditModuleIds = emptyList(),
     creditApplies = emptyList(),
     creditApplyPage = 1,
     creditApplyTotalPages = 1,
+    selectedApplyCreditModuleName = null,
+    selectedApplyCreditModuleIds = emptyList(),
     isLoadingCredits = false,
-    isLoadingMoreCredits = false,
+    isLoadingCreditActivities = false,
+    isLoadingMoreCreditActivities = false,
+    isLoadingCreditApplies = false,
+    isLoadingMoreCreditApplies = false,
     grabTasks = emptyList(),
     inspectingTaskId = null,
     inspectingEvents = emptyList(),

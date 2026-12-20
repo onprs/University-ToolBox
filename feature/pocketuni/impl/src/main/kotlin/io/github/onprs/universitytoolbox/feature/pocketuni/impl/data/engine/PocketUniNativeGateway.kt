@@ -302,7 +302,7 @@ class PocketUniNativeGateway @Inject constructor(
     private suspend fun ensureAccountHandle(accountId: String, device: String): Long? = initMutex.withLock {
         accountHandles[accountId]?.takeIf { it > 0L }?.let { return it }
         ensureHooksLocked()
-        val created = createEngineLocked(device = device.ifBlank { DEFAULT_DEVICE })
+        val created = createEngineLocked(device = normalizeDevice(device))
         if (created != null && created > 0L) {
             accountHandles[accountId] = created
             handleToAccount[created] = accountId
@@ -312,7 +312,7 @@ class PocketUniNativeGateway @Inject constructor(
 
     private fun createEngineLocked(device: String): Long? {
         val config = buildJsonObject {
-            put("device", device)
+            put("device", normalizeDevice(device))
             put("timeout_ms", DEFAULT_TIMEOUT_MS)
             put("auto_relogin", true)
         }
@@ -380,11 +380,14 @@ class PocketUniNativeGateway @Inject constructor(
     }
 
     companion object {
-        const val DEFAULT_DEVICE = "android"
+        const val DEFAULT_DEVICE = "pc"
         private const val METHOD_GRAB_RUN = "grab.run"
         private const val METHOD_GRAB_POLL = "grab.poll"
         private const val DEFAULT_TIMEOUT_MS = 30_000
         private const val EVENT_BUFFER_CAPACITY = 128
+
+        /** 统一收敛设备标识为口袋校园登录接口实测合法的 `pc`，兼容旧库中历史遗留值。 */
+        fun normalizeDevice(@Suppress("UNUSED_PARAMETER") raw: String?): String = DEFAULT_DEVICE
     }
 }
 

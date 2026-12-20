@@ -60,11 +60,13 @@ class PocketUniAccountRepository @Inject constructor(
     private val cipher: PocketUniSecretCipher,
     private val accessGuard: PocketUniAccessGuard,
     private val timeProvider: TimeProvider,
+    val categoryCache: PocketUniActivityCategoryCache = PocketUniActivityCategoryCache(),
 ) {
     private val schoolsMutex = Mutex()
     private val sessionLocks = ConcurrentHashMap<String, Mutex>()
     private val initializedSessions = ConcurrentHashMap.newKeySet<String>()
     private val credentialsLoadedSessions = ConcurrentHashMap.newKeySet<String>()
+    private val creditNameCache = ConcurrentHashMap<String, String>()
 
     @Volatile
     private var cachedSchools: List<PuSchoolDto> = emptyList()
@@ -73,20 +75,48 @@ class PocketUniAccountRepository @Inject constructor(
 
     suspend fun getAccount(accountId: String): PocketUniAccountEntity? = accountDao.getById(accountId)
 
-    /** 获取全量学校列表（带进程内缓存）并按关键词过滤。 */
+    /**
+     * 获取当前账号所属学校自定义的学分单位名称（如「兑换学时」「学分」），内存缓存避免重复请求。
+     * 若平台未返回或请求失败，返回空串由界面回退到默认「学分」。
+     */
+    suspend fun getCreditName(accountId: String): String {
+        creditNameCache[accountId]?.let { return it }
+        val res = executeAuthenticated(accountId) { account ->
+            gateway.invokeForAccount<PuUserInfoDto>(accountId, "user.current", device = account.device)
+        }
+        return when (res) {
+            is AppResult.Success -> {
+                val unit = res.data.creditName.trim()
+                creditNameCache[accountId] = unit
+                unit
+            }
+            is AppResult.Failure -> ""
+        }
+    }
+
+    /** 静默预热学校列表缓存，供用户输入搜索词后即时匹配。 */
+    suspend fun prefetchSchools() {
+        loadAllSchools(forceRefresh = false)
+    }
+
+    /** 按非空关键词匹配学校列表（空关键词直接返回空列表），按全称/简称精确度与前缀优先排序。 */
     suspend fun searchSchools(keyword: String, forceRefresh: Boolean = false): AppResult<List<PuSchoolDto>> {
-        val schools = loadAllSchools(forceRefresh)
-        return when (schools) {
+        val needle = keyword.trim().lowercase()
+        if (needle.isEmpty()) {
+            return AppResult.Success(emptyList())
+        }
+        return when (val schools = loadAllSchools(forceRefresh)) {
             is AppResult.Failure -> schools
             is AppResult.Success -> {
-                val needle = keyword.trim().lowercase()
-                val filtered = if (needle.isEmpty()) {
-                    schools.data
-                } else {
-                    schools.data.filter { school ->
+                val filtered = schools.data
+                    .filter { school ->
                         school.name.lowercase().contains(needle) || school.short.lowercase().contains(needle)
                     }
-                }
+                    .sortedWith(
+                        compareBy<PuSchoolDto> { schoolMatchRank(it, needle) }
+                            .thenBy { it.name.length }
+                            .thenBy { it.name },
+                    )
                 AppResult.Success(filtered)
             }
         }
@@ -126,7 +156,7 @@ class PocketUniAccountRepository @Inject constructor(
         }
 
         val accountId = existing?.id ?: UUID.randomUUID().toString()
-        val normalizedDevice = device.trim().ifEmpty { PocketUniNativeGateway.DEFAULT_DEVICE }
+        val normalizedDevice = PocketUniNativeGateway.normalizeDevice(device)
         val reqPayload = gateway.json.encodeToJsonElement(
             PuLoginRequestDto(
                 userName = trimmedUser,
@@ -187,6 +217,8 @@ class PocketUniAccountRepository @Inject constructor(
         }
         initializedSessions.remove(accountId)
         credentialsLoadedSessions.remove(accountId)
+        creditNameCache.remove(accountId)
+        categoryCache.clearAccount(accountId)
         gateway.closeAccountEngine(accountId)
         grabTaskDao.deleteByAccount(accountId)
         grabEventDao.pruneOrphans()
@@ -319,6 +351,7 @@ class PocketUniAccountRepository @Inject constructor(
         accountDao.upsertAndSelect(entity)
         initializedSessions.add(accountId)
         credentialsLoadedSessions.add(accountId)
+        creditNameCache[accountId] = userInfo.creditName.trim()
         return PocketUniLoginOutcome.Success(entity)
     }
 
@@ -343,48 +376,74 @@ class PocketUniAccountRepository @Inject constructor(
     private suspend fun restorePersistedToken(account: PocketUniAccountEntity): Boolean {
         val plainToken = runCatching { cipher.decryptToken(account.id, account.encryptedToken) }.getOrNull()
             ?.takeIf { it.isNotBlank() } ?: return false
+        val normalizedDevice = PocketUniNativeGateway.normalizeDevice(account.device)
         val sessionPayload = gateway.json.encodeToJsonElement(
             PuSessionDto(
                 token = plainToken,
                 sid = account.schoolId,
                 deadline = account.tokenDeadline,
-                device = account.device,
+                device = normalizedDevice,
             ),
         )
-        val res = gateway.invokeAccountRaw(account.id, "session.set", sessionPayload, account.device)
+        val res = gateway.invokeAccountRaw(account.id, "session.set", sessionPayload, normalizedDevice)
+        if (res is AppResult.Success && account.device != normalizedDevice) {
+            accountDao.updateToken(
+                accountId = account.id,
+                encryptedToken = account.encryptedToken,
+                deadline = account.tokenDeadline,
+                updatedAtMs = timeProvider.currentTimeMillis(),
+                device = normalizedDevice,
+            )
+        }
         return res is AppResult.Success
     }
 
     private suspend fun applyStoredClockOffset(account: PocketUniAccountEntity) {
         if (account.clockOffsetMs == 0L) return
         val payload = buildJsonObject { put("offset_ms", account.clockOffsetMs) }
-        gateway.invokeAccountRaw(account.id, "clock.set_offset", payload, account.device)
+        val normalizedDevice = PocketUniNativeGateway.normalizeDevice(account.device)
+        gateway.invokeAccountRaw(account.id, "clock.set_offset", payload, normalizedDevice)
     }
 
     private suspend fun reloginAccountLocked(account: PocketUniAccountEntity): PocketUniAccountEntity? {
         val plainPassword = runCatching { cipher.decryptPassword(account.id, account.encryptedPassword) }.getOrNull()
             ?.takeIf { it.isNotEmpty() } ?: return null
+        val normalizedDevice = PocketUniNativeGateway.normalizeDevice(account.device)
         val reqPayload = gateway.json.encodeToJsonElement(
             PuLoginRequestDto(
                 userName = account.username,
                 password = plainPassword,
                 sid = account.schoolId,
-                device = account.device,
+                device = normalizedDevice,
             ),
         )
-        val res = gateway.invokeForAccount<PuLoginResultDto>(account.id, "auth.login", reqPayload, account.device)
+        val res = gateway.invokeForAccount<PuLoginResultDto>(account.id, "auth.login", reqPayload, normalizedDevice)
         if (res !is AppResult.Success) return null
         val encryptedToken = runCatching { cipher.encryptToken(account.id, res.data.token) }.getOrNull() ?: return null
         val nowMs = timeProvider.currentTimeMillis()
-        accountDao.updateToken(account.id, encryptedToken, res.data.deadline, nowMs)
+        accountDao.updateToken(account.id, encryptedToken, res.data.deadline, nowMs, device = normalizedDevice)
         applyStoredClockOffset(account)
         initializedSessions.add(account.id)
         credentialsLoadedSessions.add(account.id)
+        if (res.data.baseUserInfo.creditName.isNotBlank()) {
+            creditNameCache[account.id] = res.data.baseUserInfo.creditName.trim()
+        }
         return account.copy(
+            device = normalizedDevice,
             encryptedToken = encryptedToken,
             tokenDeadline = res.data.deadline,
             updatedAtMs = nowMs,
         )
+    }
+
+    private fun schoolMatchRank(school: PuSchoolDto, needle: String): Int {
+        val name = school.name.lowercase()
+        val short = school.short.lowercase()
+        return when {
+            name == needle || short == needle -> 0
+            name.startsWith(needle) || short.startsWith(needle) -> 1
+            else -> 2
+        }
     }
 
     private fun mapLoginFailure(
