@@ -2,6 +2,7 @@ package io.github.onprs.universitytoolbox.core.ui
 
 import androidx.annotation.StringRes
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.outlined.DirectionsRun
 import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.Calculate
@@ -20,6 +21,7 @@ fun ToolIconKey.toImageVector(): ImageVector = when (this) {
     ToolIconKey.ATTENDANCE -> Icons.Outlined.EventAvailable
     ToolIconKey.COURSE_STUDY -> Icons.Outlined.AutoStories
     ToolIconKey.CAMPUS_ACTIVITY -> Icons.Outlined.LocalActivity
+    ToolIconKey.CAMPUS_RUN -> Icons.AutoMirrored.Outlined.DirectionsRun
     ToolIconKey.CALCULATOR -> Icons.Outlined.Calculate
     ToolIconKey.QR_CODE -> Icons.Outlined.QrCode2
     ToolIconKey.SCANNER -> Icons.Outlined.DocumentScanner

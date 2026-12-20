@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="schoolrun_tool_title">Simulated Campus Run</string>
+    <string name="schoolrun_tool_description">Simulate realistic campus running tracks, manage multi-account check-ins, inspect server records, and safely roll back batches.</string>
+
+    <string name="schoolrun_nav_back">Back</string>
+    <string name="schoolrun_nav_refresh">Refresh</string>
+    <string name="schoolrun_nav_accounts">Accounts</string>
+
+    <string name="schoolrun_tab_simulate">Simulate</string>
+    <string name="schoolrun_tab_records">Records</string>
+    <string name="schoolrun_tab_ledger">Batches</string>
+
+    <string name="schoolrun_common_confirm">Confirm</string>
+    <string name="schoolrun_common_cancel">Cancel</string>
+    <string name="schoolrun_common_clear">Clear</string>
+    <string name="schoolrun_common_delete">Delete</string>
+    <string name="schoolrun_common_retry">Retry</string>
+    <string name="schoolrun_common_loading">Loading server data…</string>
+    <string name="schoolrun_common_close">Close</string>
+
+    <string name="schoolrun_no_account_title">No Campus Run Account</string>
+    <string name="schoolrun_no_account_desc">Sign in with your student number and password to view live stats, school rules, and simulate runs.</string>
+    <string name="schoolrun_action_add_account">Add Account</string>
+
+    <!-- Accounts -->
+    <string name="schoolrun_accounts_title">Campus Run Accounts</string>
+    <string name="schoolrun_accounts_server_section">Server Route</string>
+    <string name="schoolrun_backend_v1">Standard Route (xintichuang.com)</string>
+    <string name="schoolrun_backend_v2">New Route (101.35.93.18)</string>
+    <string name="schoolrun_backend_custom">Custom Server</string>
+    <string name="schoolrun_backend_v1_short">Standard</string>
+    <string name="schoolrun_backend_v2_short">New Route</string>
+    <string name="schoolrun_backend_custom_short">Custom</string>
+    <string name="schoolrun_accounts_custom_pe_label">PE API Base URL</string>
+    <string name="schoolrun_accounts_custom_pe_hint">e.g. https://example.com/pe-api</string>
+    <string name="schoolrun_accounts_custom_whf_label">Legacy API Base URL (Optional)</string>
+    <string name="schoolrun_accounts_custom_whf_hint">Leave blank if not needed</string>
+    <string name="schoolrun_accounts_load_schools">Load Schools</string>
+    <string name="schoolrun_accounts_school_label">School (Optional)</string>
+    <string name="schoolrun_accounts_school_hint">Auto-detect if blank</string>
+    <string name="schoolrun_accounts_school_auto">Auto-detect school on sign in</string>
+    <string name="schoolrun_accounts_student_no_label">Student ID</string>
+    <string name="schoolrun_accounts_password_label">Password</string>
+    <string name="schoolrun_accounts_login_button">Sign In &amp; Save</string>
+    <string name="schoolrun_accounts_signing_in">Signing in…</string>
+    <string name="schoolrun_accounts_saved_header">Saved Accounts</string>
+    <string name="schoolrun_accounts_active_badge">Active</string>
+    <string name="schoolrun_accounts_switch">Switch</string>
+    <string name="schoolrun_accounts_refresh_token">Refresh Session</string>
+    <string name="schoolrun_accounts_remove">Remove</string>
+    <string name="schoolrun_accounts_remove_confirm_title">Remove Account</string>
+    <string name="schoolrun_accounts_remove_confirm_msg">Remove local account %1$s and its local batch ledger? Server records will not be affected.</string>
+    <string name="schoolrun_accounts_login_success">Signed in as %1$s (%2$s)</string>
+    <string name="schoolrun_accounts_refresh_success">Session refreshed</string>
+    <string name="schoolrun_accounts_removed">Account removed locally</string>
+    <string name="schoolrun_accounts_schools_loaded">Loaded %1$d schools</string>
+
+    <!-- Simulate Tab -->
+    <string name="schoolrun_stats_section">Live Server Progress</string>
+    <string name="schoolrun_stats_valid_runs">Valid / Required</string>
+    <string name="schoolrun_stats_total_runs">Total Runs</string>
+    <string name="schoolrun_stats_total_distance">Distance</string>
+    <string name="schoolrun_stats_total_duration">Duration</string>
+    <string name="schoolrun_rules_section">School Rules &amp; Checkpoints</string>
+    <string name="schoolrun_rule_distance">Target ≥ %1$s</string>
+    <string name="schoolrun_rule_pace">Pace %1$s – %2$s /km</string>
+    <string name="schoolrun_rule_window">Window %1$s – %2$s</string>
+    <string name="schoolrun_rule_weekly">%1$d runs/week</string>
+    <string name="schoolrun_rule_checkpoints">%1$d checkpoints</string>
+    <string name="schoolrun_checkpoints_refresh">Swap Checkpoints</string>
+    <string name="schoolrun_checkpoints_group">Group: %1$s</string>
+    <string name="schoolrun_track_preview_title">Simulated Track Preview</string>
+    <string name="schoolrun_track_preview_summary">%1$s · Pace %2$s/km · %3$s · %4$d pts</string>
+    <string name="schoolrun_track_preview_regenerate">Regenerate Preview</string>
+    <string name="schoolrun_track_preview_empty">Tap refresh to load checkpoints and preview track.</string>
+
+    <string name="schoolrun_plan_section">Simulation Plan</string>
+    <string name="schoolrun_dir_today">Today (Single)</string>
+    <string name="schoolrun_dir_future">Future Days</string>
+    <string name="schoolrun_dir_past">Past Days</string>
+    <string name="schoolrun_field_days">Days (1–60)</string>
+    <string name="schoolrun_field_offset">Start Offset (Skip Days)</string>
+    <string name="schoolrun_field_center_pace">Center Pace (min/km)</string>
+    <string name="schoolrun_field_distance">Distance Override (m, blank = rule)</string>
+    <string name="schoolrun_field_fixed_time">Start Time (HH:mm)</string>
+    <string name="schoolrun_field_randomize">Randomize Pace, Time &amp; GPS Drift</string>
+    <string name="schoolrun_field_pace_band">Pace Variance (± min/km)</string>
+    <string name="schoolrun_field_jitter">GPS Jitter Radius (m)</string>
+    <string name="schoolrun_field_time_window">Custom Window (e.g. 06:30-22:00)</string>
+    <string name="schoolrun_field_seed">Random Seed (Optional)</string>
+    <string name="schoolrun_action_start_upload">Start Simulated Upload</string>
+    <string name="schoolrun_action_uploading">Uploading %1$d / %2$d…</string>
+    <string name="schoolrun_action_stop_upload">Stop</string>
+    <string name="schoolrun_upload_result_title">Latest Upload Verification</string>
+    <string name="schoolrun_upload_result_summary">Valid %1$d / %2$d · Invalid %3$d</string>
+    <string name="schoolrun_upload_result_stats_delta">Valid runs: %1$d → %2$d</string>
+    <string name="schoolrun_upload_result_rollback_now">Roll Back This Batch</string>
+    <string name="schoolrun_upload_drift_warning">Server field mismatch: %1$s</string>
+    <string name="schoolrun_upload_missing_warning">Could not read back record from server</string>
+    <string name="schoolrun_upload_completed_msg">Upload finished: %1$d valid, %2$d invalid</string>
+    <string name="schoolrun_upload_cancelled_msg">Upload stopped (%1$d uploaded)</string>
+
+    <!-- Records Tab -->
+    <string name="schoolrun_records_filter_all">All</string>
+    <string name="schoolrun_records_filter_valid">Valid</string>
+    <string name="schoolrun_records_filter_invalid">Invalid</string>
+    <string name="schoolrun_records_filter_past">Past</string>
+    <string name="schoolrun_records_filter_future">Future</string>
+    <string name="schoolrun_records_filter_managed">Local Batch</string>
+    <string name="schoolrun_records_summary">Server %1$d records (%2$d valid)</string>
+    <string name="schoolrun_records_truncated_warning">Server reports %1$d total runs, more than fetched %2$d.</string>
+    <string name="schoolrun_records_batch_delete">Filter &amp; Delete</string>
+    <string name="schoolrun_records_empty_title">No Matching Records</string>
+    <string name="schoolrun_records_empty_desc">Server records will appear here after refreshing or uploading.</string>
+    <string name="schoolrun_record_valid_badge">Valid</string>
+    <string name="schoolrun_record_invalid_badge">Invalid</string>
+    <string name="schoolrun_record_managed_badge">Tracked</string>
+    <string name="schoolrun_record_checkpoints_fmt">Checkpoints %1$d/%2$d</string>
+    <string name="schoolrun_record_created_at_fmt">Saved %1$s</string>
+    <string name="schoolrun_record_delete_title">Delete Server Record</string>
+    <string name="schoolrun_record_delete_msg">Delete record on %1$s (%2$s)? Ownership is verified on server before deletion.</string>
+
+    <!-- Conditional Batch Delete Dialog -->
+    <string name="schoolrun_batch_del_title">Conditional Batch Delete</string>
+    <string name="schoolrun_batch_del_scope_past">Past</string>
+    <string name="schoolrun_batch_del_scope_future">Future</string>
+    <string name="schoolrun_batch_del_scope_all">All Dates</string>
+    <string name="schoolrun_batch_del_order_newest">Newest First</string>
+    <string name="schoolrun_batch_del_order_oldest">Oldest First</string>
+    <string name="schoolrun_batch_del_count">Max Count</string>
+    <string name="schoolrun_batch_del_from_date">From Date (YYYY-MM-DD, optional)</string>
+    <string name="schoolrun_batch_del_to_date">To Date (YYYY-MM-DD, optional)</string>
+    <string name="schoolrun_batch_del_preview_btn">Preview Matches</string>
+    <string name="schoolrun_batch_del_preview_title">Matched %1$d Records</string>
+    <string name="schoolrun_batch_del_no_match">No server records match the current filter.</string>
+    <string name="schoolrun_batch_del_confirm_btn">Confirm Delete (%1$d)</string>
+
+    <!-- Ledger Tab -->
+    <string name="schoolrun_ledger_tools_title">Ledger &amp; Reconciliation</string>
+    <string name="schoolrun_ledger_summary_fmt">%1$d batches · %2$d tracked records</string>
+    <string name="schoolrun_ledger_rollback_last">Roll Back Latest</string>
+    <string name="schoolrun_ledger_rollback_all">Roll Back All</string>
+    <string name="schoolrun_ledger_audit">Audit Server</string>
+    <string name="schoolrun_ledger_prune">Prune Stale</string>
+    <string name="schoolrun_ledger_adopt">Detect from Server</string>
+    <string name="schoolrun_ledger_forget">Clear Local Ledger</string>
+    <string name="schoolrun_ledger_empty_title">No Local Batches</string>
+    <string name="schoolrun_ledger_empty_desc">Batches uploaded by this account or detected from server will appear here for safe rollback.</string>
+    <string name="schoolrun_ledger_batch_rollback">Roll Back</string>
+    <string name="schoolrun_ledger_batch_meta">%1$d records · Valid %2$d · Invalid %3$d</string>
+    <string name="schoolrun_ledger_source_upload">Uploaded</string>
+    <string name="schoolrun_ledger_source_adopted">Server Detected</string>
+    <string name="schoolrun_ledger_audit_title">Reconciliation Report</string>
+    <string name="schoolrun_ledger_audit_server">Server: %1$d total (%2$d valid) · %3$d dates (%4$d duplicate days)</string>
+    <string name="schoolrun_ledger_audit_local">Local ledger: %1$d unique entries · %2$d stale · %3$d untracked on server</string>
+    <string name="schoolrun_ledger_audit_consistent">Local ledger matches server records.</string>
+    <string name="schoolrun_ledger_rollback_confirm_title">Confirm Rollback</string>
+    <string name="schoolrun_ledger_rollback_confirm_msg">Verify ownership and delete %1$d tracked record(s) from server?</string>
+    <string name="schoolrun_ledger_forget_confirm_title">Clear Local Ledger</string>
+    <string name="schoolrun_ledger_forget_confirm_msg">Clear all local batch entries for this account? Server records will remain untouched.</string>
+    <string name="schoolrun_ledger_adopt_found">Detected %1$d matching records (%2$s, pace %3$s/km) and added to local ledger.</string>
+    <string name="schoolrun_ledger_adopt_none">No server records available to analyze.</string>
+    <string name="schoolrun_ledger_pruned_msg">Removed %1$d stale or duplicate entries.</string>
+    <string name="schoolrun_ledger_forgotten_msg">Local batch ledger cleared.</string>
+    <string name="schoolrun_delete_done_msg">Deleted %1$d · Missing %2$d · Skipped %3$d</string>
+
+    <!-- Record Detail -->
+    <string name="schoolrun_detail_title">Run Record Details</string>
+    <string name="schoolrun_detail_not_found">Record no longer exists on server.</string>
+    <string name="schoolrun_detail_field_record_id">Record ID</string>
+    <string name="schoolrun_detail_field_student">Runner</string>
+    <string name="schoolrun_detail_field_start">Start Time</string>
+    <string name="schoolrun_detail_field_end">End Time</string>
+    <string name="schoolrun_detail_field_created">Server Created At</string>
+    <string name="schoolrun_detail_field_distance">Distance</string>
+    <string name="schoolrun_detail_field_duration">Duration</string>
+    <string name="schoolrun_detail_field_pace">Average Pace</string>
+    <string name="schoolrun_detail_field_calories">Calories</string>
+    <string name="schoolrun_detail_field_checkpoints">Checkpoints</string>
+    <string name="schoolrun_detail_field_status">Status</string>
+    <string name="schoolrun_detail_field_invalid_reason">Invalid Reason</string>
+    <string name="schoolrun_detail_field_review">Manual Review</string>
+    <string name="schoolrun_detail_review_none">Not requested</string>
+    <string name="schoolrun_detail_review_pending">Pending</string>
+    <string name="schoolrun_detail_review_approved">Approved</string>
+    <string name="schoolrun_detail_review_rejected">Rejected</string>
+    <string name="schoolrun_detail_delete_action">Delete Record</string>
+</resources>

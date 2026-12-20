@@ -12,4 +12,7 @@
     <exclude domain="database" path="pocketuni_autonomous.db" />
     <exclude domain="database" path="pocketuni_autonomous.db-wal" />
     <exclude domain="database" path="pocketuni_autonomous.db-shm" />
+    <exclude domain="database" path="schoolrun_autonomous.db" />
+    <exclude domain="database" path="schoolrun_autonomous.db-wal" />
+    <exclude domain="database" path="schoolrun_autonomous.db-shm" />
 </full-backup-content>

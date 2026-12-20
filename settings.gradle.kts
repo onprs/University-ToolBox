@@ -91,6 +91,8 @@ val plannedModules = listOf(
     ":feature:chaoxing-study:impl",
     ":feature:pocketuni:api",
     ":feature:pocketuni:impl",
+    ":feature:schoolrun:api",
+    ":feature:schoolrun:impl",
     ":feature:gpa:api",
     ":feature:gpa:impl",
     ":feature:qrcode-studio:api",

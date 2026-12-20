@@ -7,6 +7,7 @@ enum class ToolIconKey {
     ATTENDANCE,
     COURSE_STUDY,
     CAMPUS_ACTIVITY,
+    CAMPUS_RUN,
     CALCULATOR,
     QR_CODE,
     SCANNER,

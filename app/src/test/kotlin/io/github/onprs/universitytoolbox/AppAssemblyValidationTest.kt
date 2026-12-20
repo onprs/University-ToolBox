@@ -17,6 +17,9 @@ import io.github.onprs.universitytoolbox.feature.pocketuni.impl.di.PocketUniModu
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QR_CODE_STUDIO_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QrCodeStudioNavKey
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.impl.di.QrCodeStudioModule
+import io.github.onprs.universitytoolbox.feature.schoolrun.api.SCHOOLRUN_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.schoolrun.api.SchoolRunNavKey
+import io.github.onprs.universitytoolbox.feature.schoolrun.impl.di.SchoolRunModule
 import io.github.onprs.universitytoolbox.navigation.DeepLinkParser
 import io.github.onprs.universitytoolbox.navigation.DeepLinkTarget
 import org.junit.Assert.assertEquals
@@ -32,18 +35,20 @@ class AppAssemblyValidationTest {
             ChaoxingModule.provideChaoxingToolDescriptor(),
             ChaoxingStudyModule.provideChaoxingStudyToolDescriptor(),
             PocketUniModule.providePocketUniToolDescriptor(),
+            SchoolRunModule.provideSchoolRunToolDescriptor(),
             GpaModule.provideGpaToolDescriptor(),
             QrCodeStudioModule.provideQrCodeStudioToolDescriptor(),
         )
         val registry = DefaultToolRegistry(descriptors)
 
         val all = registry.allTools()
-        assertEquals(5, all.size)
+        assertEquals(6, all.size)
         assertEquals(
             setOf(
                 CHAOXING_TOOL_ID,
                 CHAOXING_STUDY_TOOL_ID,
                 POCKETUNI_TOOL_ID,
+                SCHOOLRUN_TOOL_ID,
                 GPA_TOOL_ID,
                 QR_CODE_STUDIO_TOOL_ID,
             ),
@@ -76,6 +81,12 @@ class AppAssemblyValidationTest {
         assertEquals(LicenseTier.STANDARD, pocketUni?.requiredTier)
         assertEquals(POCKETUNI_TOOL_ID, pocketUni?.scopeId)
         assertEquals(PocketUniNavKey.Home, pocketUni?.entryKey)
+
+        val schoolRun = registry.findById(SCHOOLRUN_TOOL_ID)
+        assertNotNull(schoolRun)
+        assertEquals(LicenseTier.STANDARD, schoolRun?.requiredTier)
+        assertEquals(SCHOOLRUN_TOOL_ID, schoolRun?.scopeId)
+        assertEquals(SchoolRunNavKey.Home, schoolRun?.entryKey)
     }
 
     @Test
@@ -84,10 +95,11 @@ class AppAssemblyValidationTest {
             ChaoxingModule.provideChaoxingEntryInstaller(),
             ChaoxingStudyModule.provideChaoxingStudyEntryInstaller(),
             PocketUniModule.providePocketUniEntryInstaller(),
+            SchoolRunModule.provideSchoolRunEntryInstaller(),
             GpaModule.provideGpaEntryInstaller(),
             QrCodeStudioModule.provideQrCodeStudioEntryInstaller(),
         )
-        assertEquals(5, installers.size)
+        assertEquals(6, installers.size)
     }
 
     @Test
@@ -119,6 +131,10 @@ class AppAssemblyValidationTest {
         assertEquals(
             DeepLinkTarget.Tool(POCKETUNI_TOOL_ID),
             DeepLinkParser.parse("universitytoolbox://tool/$POCKETUNI_TOOL_ID"),
+        )
+        assertEquals(
+            DeepLinkTarget.Tool(SCHOOLRUN_TOOL_ID),
+            DeepLinkParser.parse("universitytoolbox://tool/$SCHOOLRUN_TOOL_ID"),
         )
         assertEquals(
             DeepLinkTarget.Tool(CHAOXING_TOOL_ID, ChaoxingNavKey.Accounts()),

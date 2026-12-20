@@ -37,6 +37,7 @@ University-ToolBox/
     ├── chaoxing/{api,impl}/ # 学习通课程与签到助手（自治 ChaoxingDatabase、隔离会话容器、只读账号会话共享契约）
     ├── chaoxing-study/{api,impl}/ # 学习通课程学习与多协议 AI 题库（PRO 级，独立 Room 数据库、前台服务与 6 页工作流）
     ├── pocketuni/{api,impl}/      # 第二课堂助手（STANDARD 级，独立 Room 数据库、活动/学分/自动抢活动与前台服务）
+    ├── schoolrun/{api,impl}/      # 模拟校园跑（STANDARD 级，独立 Room 数据库、双后端认证、轨迹仿真与安全回滚账本）
     ├── gpa/{api,impl}/      # GPA 多标准计算与目标规划工具（FREE 级）
     └── qrcode-studio/{api,impl}/ # 条码与二维码结构检视工作台（STANDARD 级）
 ```

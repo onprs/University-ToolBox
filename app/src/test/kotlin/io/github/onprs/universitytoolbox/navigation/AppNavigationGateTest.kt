@@ -23,6 +23,8 @@ import io.github.onprs.universitytoolbox.feature.pocketuni.api.POCKETUNI_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.pocketuni.api.PocketUniNavKey
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QR_CODE_STUDIO_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.qrcodestudio.api.QrCodeStudioNavKey
+import io.github.onprs.universitytoolbox.feature.schoolrun.api.SCHOOLRUN_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.schoolrun.api.SchoolRunNavKey
 import io.github.onprs.universitytoolbox.feature.settings.navigation.SettingsNavKey
 import io.github.onprs.universitytoolbox.feature.unlock.navigation.UnlockNavKey
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -325,6 +327,31 @@ class AppNavigationGateTest {
         assertEquals(listOf<NavKey>(HomeNavKey), (evicted.phase as GateUiPhase.Unlocked).backStack)
     }
 
+    @Test
+    fun `schoolrun requires standard tier and evicts active route on remote disable`() {
+        val freeState = LicenseState.Unlocked(entitlement(LicenseTier.FREE))
+        val fakeEngine = FakeLicenseEngine(freeState)
+        val gate = createGate(fakeEngine)
+        gate.syncState(freeState, emptyMap())
+
+        val denied = gate.openToolByEntryKey(SchoolRunNavKey.Home)
+        assertEquals(
+            listOf<NavKey>(HomeNavKey, UnlockNavKey(manageMode = true)),
+            (denied.phase as GateUiPhase.Unlocked).backStack,
+        )
+
+        val standardState = LicenseState.Unlocked(entitlement(LicenseTier.STANDARD))
+        fakeEngine.emitState(standardState)
+        val upgraded = gate.syncState(standardState, emptyMap())
+        assertEquals(
+            listOf<NavKey>(HomeNavKey, SchoolRunNavKey.Home),
+            (upgraded.phase as GateUiPhase.Unlocked).backStack,
+        )
+
+        val evicted = gate.syncState(standardState, mapOf(SCHOOLRUN_TOOL_ID to "Maintenance"))
+        assertEquals(listOf<NavKey>(HomeNavKey), (evicted.phase as GateUiPhase.Unlocked).backStack)
+    }
+
     private fun createGate(
         engine: FakeLicenseEngine,
         gateClock: TimeProvider = TimeProvider { FIXED_EPOCH_SEC * 1_000L },
@@ -376,6 +403,15 @@ class AppNavigationGateTest {
                     requiredTier = LicenseTier.STANDARD,
                     scopeId = POCKETUNI_TOOL_ID,
                     entryKey = PocketUniNavKey.Home,
+                ),
+                ToolDescriptor(
+                    id = SCHOOLRUN_TOOL_ID,
+                    titleRes = 11,
+                    descriptionRes = 12,
+                    category = ToolCategory.ACADEMIC,
+                    requiredTier = LicenseTier.STANDARD,
+                    scopeId = SCHOOLRUN_TOOL_ID,
+                    entryKey = SchoolRunNavKey.Home,
                 ),
             ),
         )

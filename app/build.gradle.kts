@@ -101,6 +101,8 @@ dependencies {
     implementation(projects.feature.chaoxingStudy.impl)
     implementation(projects.feature.pocketuni.api)
     implementation(projects.feature.pocketuni.impl)
+    implementation(projects.feature.schoolrun.api)
+    implementation(projects.feature.schoolrun.impl)
     implementation(projects.feature.gpa.api)
     implementation(projects.feature.gpa.impl)
     implementation(projects.feature.qrcodeStudio.api)

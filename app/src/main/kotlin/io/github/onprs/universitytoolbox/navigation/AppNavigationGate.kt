@@ -16,6 +16,8 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.api.ChaoxingStudy
 import io.github.onprs.universitytoolbox.feature.home.navigation.HomeNavKey
 import io.github.onprs.universitytoolbox.feature.pocketuni.api.POCKETUNI_TOOL_ID
 import io.github.onprs.universitytoolbox.feature.pocketuni.api.PocketUniNavKey
+import io.github.onprs.universitytoolbox.feature.schoolrun.api.SCHOOLRUN_TOOL_ID
+import io.github.onprs.universitytoolbox.feature.schoolrun.api.SchoolRunNavKey
 import io.github.onprs.universitytoolbox.feature.settings.navigation.SettingsNavKey
 import io.github.onprs.universitytoolbox.feature.unlock.navigation.UnlockNavKey
 import javax.inject.Inject
@@ -237,10 +239,7 @@ class AppNavigationGate(
         }
         val activeKey = unlockedBackStack[activeToolEntryIndex]
         val descriptor = toolRegistry.allTools().firstOrNull { candidate ->
-            candidate.entryKey == activeKey ||
-                (activeKey is ChaoxingNavKey && candidate.id == CHAOXING_TOOL_ID) ||
-                (activeKey is ChaoxingStudyNavKey && candidate.id == CHAOXING_STUDY_TOOL_ID) ||
-                (activeKey is PocketUniNavKey && candidate.id == POCKETUNI_TOOL_ID)
+            matchesToolRoute(candidate, activeKey)
         } ?: return
         val decision = licenseCoordinator.evaluateAccess(
             target = descriptor,
@@ -252,6 +251,18 @@ class AppNavigationGate(
             }
             handleDeniedTool(descriptor.id, decision.reason, customEntryKey = activeKey)
         }
+    }
+
+    private fun matchesToolRoute(candidate: ToolDescriptor, activeKey: NavKey): Boolean {
+        if (candidate.entryKey == activeKey) return true
+        val ownerId = when (activeKey) {
+            is ChaoxingNavKey -> CHAOXING_TOOL_ID
+            is ChaoxingStudyNavKey -> CHAOXING_STUDY_TOOL_ID
+            is PocketUniNavKey -> POCKETUNI_TOOL_ID
+            is SchoolRunNavKey -> SCHOOLRUN_TOOL_ID
+            else -> null
+        }
+        return ownerId == candidate.id
     }
 
     private fun handleActivationDeepLink(activationCode: String?) {

@@ -1,0 +1,189 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="schoolrun_tool_title">模拟校园跑</string>
+    <string name="schoolrun_tool_description">支持双后端多账号登录、校园规则与打卡点同步、1Hz 逼真轨迹仿真与预览、单次或批量上报核验、服务端记录查询及本地隔离账本安全回滚。</string>
+
+    <string name="schoolrun_nav_back">返回</string>
+    <string name="schoolrun_nav_refresh">刷新</string>
+    <string name="schoolrun_nav_accounts">账号管理</string>
+
+    <string name="schoolrun_tab_simulate">模拟跑步</string>
+    <string name="schoolrun_tab_records">跑步记录</string>
+    <string name="schoolrun_tab_ledger">批次管理</string>
+
+    <string name="schoolrun_common_confirm">确定</string>
+    <string name="schoolrun_common_cancel">取消</string>
+    <string name="schoolrun_common_clear">清空</string>
+    <string name="schoolrun_common_delete">删除</string>
+    <string name="schoolrun_common_retry">重试</string>
+    <string name="schoolrun_common_loading">正在加载服务端数据…</string>
+    <string name="schoolrun_common_close">关闭</string>
+
+    <string name="schoolrun_no_account_title">尚未登录校园跑账号</string>
+    <string name="schoolrun_no_account_desc">请先登录您的校园跑账号，即可实时同步学期统计、本校规则、打卡点并执行模拟上报。</string>
+    <string name="schoolrun_action_add_account">添加账号</string>
+
+    <!-- Accounts -->
+    <string name="schoolrun_accounts_title">校园跑账号管理</string>
+    <string name="schoolrun_accounts_server_section">后端线路</string>
+    <string name="schoolrun_backend_v1">标准线路（xintichuang.com）</string>
+    <string name="schoolrun_backend_v2">新线路（101.35.93.18）</string>
+    <string name="schoolrun_backend_custom">自定义地址</string>
+    <string name="schoolrun_backend_v1_short">标准线路</string>
+    <string name="schoolrun_backend_v2_short">新线路</string>
+    <string name="schoolrun_backend_custom_short">自定义</string>
+    <string name="schoolrun_accounts_custom_pe_label">PE 接口地址</string>
+    <string name="schoolrun_accounts_custom_pe_hint">例如 https://example.com/pe-api</string>
+    <string name="schoolrun_accounts_custom_whf_label">老平台接口地址（可选）</string>
+    <string name="schoolrun_accounts_custom_whf_hint">如无需老平台校验可留空</string>
+    <string name="schoolrun_accounts_load_schools">拉取学校</string>
+    <string name="schoolrun_accounts_school_label">选择学校（留空自动识别）</string>
+    <string name="schoolrun_accounts_school_hint">输入学校名称检索或直接留空</string>
+    <string name="schoolrun_accounts_school_auto">登录时将自动匹配账号所属学校</string>
+    <string name="schoolrun_accounts_student_no_label">学号</string>
+    <string name="schoolrun_accounts_password_label">密码</string>
+    <string name="schoolrun_accounts_login_button">登录并保存</string>
+    <string name="schoolrun_accounts_signing_in">正在登录…</string>
+    <string name="schoolrun_accounts_saved_header">已保存账号</string>
+    <string name="schoolrun_accounts_active_badge">当前使用</string>
+    <string name="schoolrun_accounts_switch">切换</string>
+    <string name="schoolrun_accounts_refresh_token">刷新会话</string>
+    <string name="schoolrun_accounts_remove">移除</string>
+    <string name="schoolrun_accounts_remove_confirm_title">移除本地账号</string>
+    <string name="schoolrun_accounts_remove_confirm_msg">确定移除本地账号 %1$s 及其本地操作账本吗？服务端已有跑步记录不受影响。</string>
+    <string name="schoolrun_accounts_login_success">已登录：%1$s（%2$s）</string>
+    <string name="schoolrun_accounts_refresh_success">会话令牌已刷新</string>
+    <string name="schoolrun_accounts_removed">已移除本地账号</string>
+    <string name="schoolrun_accounts_schools_loaded">已加载 %1$d 所学校</string>
+
+    <!-- Simulate Tab -->
+    <string name="schoolrun_stats_section">服务端实时进度</string>
+    <string name="schoolrun_stats_valid_runs">有效 / 要求</string>
+    <string name="schoolrun_stats_total_runs">总次数</string>
+    <string name="schoolrun_stats_total_distance">累计里程</string>
+    <string name="schoolrun_stats_total_duration">累计时长</string>
+    <string name="schoolrun_rules_section">本校规则与打卡点</string>
+    <string name="schoolrun_rule_distance">距离 ≥ %1$s</string>
+    <string name="schoolrun_rule_pace">配速 %1$s - %2$s/km</string>
+    <string name="schoolrun_rule_window">时段 %1$s - %2$s</string>
+    <string name="schoolrun_rule_weekly">每周 %1$d 次</string>
+    <string name="schoolrun_rule_checkpoints">%1$d 个打卡点</string>
+    <string name="schoolrun_checkpoints_refresh">换一组打卡点</string>
+    <string name="schoolrun_checkpoints_group">点位分组：%1$s</string>
+    <string name="schoolrun_track_preview_title">模拟轨迹预览</string>
+    <string name="schoolrun_track_preview_summary">%1$s · 配速 %2$s/km · %3$s · %4$d 个采样点</string>
+    <string name="schoolrun_track_preview_regenerate">重新生成预览</string>
+    <string name="schoolrun_track_preview_empty">点击刷新获取本校打卡点并生成模拟轨迹预览。</string>
+
+    <string name="schoolrun_plan_section">模拟上报参数</string>
+    <string name="schoolrun_dir_today">今日单次</string>
+    <string name="schoolrun_dir_future">未来多日</string>
+    <string name="schoolrun_dir_past">过去补录</string>
+    <string name="schoolrun_field_days">生成天数（1-60）</string>
+    <string name="schoolrun_field_offset">起始偏移天数（跳过最近几天）</string>
+    <string name="schoolrun_field_center_pace">中心配速（分/公里）</string>
+    <string name="schoolrun_field_distance">自定义距离（米，留空按本校规则）</string>
+    <string name="schoolrun_field_fixed_time">固定开始时间（HH:mm）</string>
+    <string name="schoolrun_field_randomize">随机化配速、时段、距离与 GPS 抖动</string>
+    <string name="schoolrun_field_pace_band">配速浮动带宽（±分/公里）</string>
+    <string name="schoolrun_field_jitter">轨迹抖动半径（米）</string>
+    <string name="schoolrun_field_time_window">自定义时段（如 06:30-22:00，留空按规则）</string>
+    <string name="schoolrun_field_seed">随机种子（选填，留空每次不同）</string>
+    <string name="schoolrun_action_start_upload">开始模拟上报</string>
+    <string name="schoolrun_action_uploading">正在上报 %1$d / %2$d…</string>
+    <string name="schoolrun_action_stop_upload">停止上报</string>
+    <string name="schoolrun_upload_result_title">本次上报与回读核验</string>
+    <string name="schoolrun_upload_result_summary">有效 %1$d / %2$d · 判无效 %3$d</string>
+    <string name="schoolrun_upload_result_stats_delta">服务端有效次数：%1$d → %2$d</string>
+    <string name="schoolrun_upload_result_rollback_now">撤销本次上报</string>
+    <string name="schoolrun_upload_drift_warning">字段核验不一致：%1$s</string>
+    <string name="schoolrun_upload_missing_warning">服务端回读未查到该记录</string>
+    <string name="schoolrun_upload_completed_msg">上报完成：有效 %1$d 条，无效 %2$d 条</string>
+    <string name="schoolrun_upload_cancelled_msg">已停止上报（已提交 %1$d 条）</string>
+
+    <!-- Records Tab -->
+    <string name="schoolrun_records_filter_all">全部</string>
+    <string name="schoolrun_records_filter_valid">有效</string>
+    <string name="schoolrun_records_filter_invalid">无效</string>
+    <string name="schoolrun_records_filter_past">历史日期</string>
+    <string name="schoolrun_records_filter_future">未来日期</string>
+    <string name="schoolrun_records_filter_managed">本地上报</string>
+    <string name="schoolrun_records_summary">服务端共 %1$d 条（有效 %2$d 条）</string>
+    <string name="schoolrun_records_truncated_warning">服务端统计共 %1$d 条，当前列表拉取 %2$d 条，可能存在截断。</string>
+    <string name="schoolrun_records_batch_delete">按条件批量删除</string>
+    <string name="schoolrun_records_empty_title">暂无匹配记录</string>
+    <string name="schoolrun_records_empty_desc">可点击右上角刷新同步服务端记录，或在模拟页上报新记录。</string>
+    <string name="schoolrun_record_valid_badge">有效</string>
+    <string name="schoolrun_record_invalid_badge">无效</string>
+    <string name="schoolrun_record_managed_badge">本地批次</string>
+    <string name="schoolrun_record_checkpoints_fmt">打卡 %1$d/%2$d</string>
+    <string name="schoolrun_record_created_at_fmt">入库 %1$s</string>
+    <string name="schoolrun_record_delete_title">删除服务端记录</string>
+    <string name="schoolrun_record_delete_msg">确定删除 %1$s（%2$s）这条记录吗？删除前会自动向服务端核验记录归属。</string>
+
+    <!-- Conditional Batch Delete Dialog -->
+    <string name="schoolrun_batch_del_title">按条件批量删除</string>
+    <string name="schoolrun_batch_del_scope_past">历史日期</string>
+    <string name="schoolrun_batch_del_scope_future">未来日期</string>
+    <string name="schoolrun_batch_del_scope_all">全部日期</string>
+    <string name="schoolrun_batch_del_order_newest">从最新开始</string>
+    <string name="schoolrun_batch_del_order_oldest">从最早开始</string>
+    <string name="schoolrun_batch_del_count">删除条数</string>
+    <string name="schoolrun_batch_del_from_date">起始日期（YYYY-MM-DD，可选）</string>
+    <string name="schoolrun_batch_del_to_date">截止日期（YYYY-MM-DD，可选）</string>
+    <string name="schoolrun_batch_del_preview_btn">预览待删列表</string>
+    <string name="schoolrun_batch_del_preview_title">匹配到 %1$d 条待删记录</string>
+    <string name="schoolrun_batch_del_no_match">当前筛选条件下没有匹配的服务端记录。</string>
+    <string name="schoolrun_batch_del_confirm_btn">确认删除（%1$d 条）</string>
+
+    <!-- Ledger Tab -->
+    <string name="schoolrun_ledger_tools_title">本地账本与对账</string>
+    <string name="schoolrun_ledger_summary_fmt">共 %1$d 个批次 · 登记 %2$d 条记录</string>
+    <string name="schoolrun_ledger_rollback_last">撤销最近一批</string>
+    <string name="schoolrun_ledger_rollback_all">撤销全部批次</string>
+    <string name="schoolrun_ledger_audit">服务端对账</string>
+    <string name="schoolrun_ledger_prune">清理失效项</string>
+    <string name="schoolrun_ledger_adopt">从服务端识别批次</string>
+    <string name="schoolrun_ledger_forget">清空本地账本</string>
+    <string name="schoolrun_ledger_empty_title">暂无本地操作批次</string>
+    <string name="schoolrun_ledger_empty_desc">本账号通过工具上报或从服务端指纹识别的批次会记录在此，各账号间完全隔离。</string>
+    <string name="schoolrun_ledger_batch_rollback">撤销本批</string>
+    <string name="schoolrun_ledger_batch_meta">共 %1$d 条 · 有效 %2$d · 无效 %3$d</string>
+    <string name="schoolrun_ledger_source_upload">工具上报</string>
+    <string name="schoolrun_ledger_source_adopted">服务端识别</string>
+    <string name="schoolrun_ledger_audit_title">对账结果</string>
+    <string name="schoolrun_ledger_audit_server">服务端：共 %1$d 条（有效 %2$d 条）· 覆盖 %3$d 天（重复日期 %4$d 天）</string>
+    <string name="schoolrun_ledger_audit_local">本地账本：去重 %1$d 条 · 失效 %2$d 条 · 服务端未登记 %3$d 条</string>
+    <string name="schoolrun_ledger_audit_consistent">本地账本与服务端记录完全一致。</string>
+    <string name="schoolrun_ledger_rollback_confirm_title">确认撤销批次</string>
+    <string name="schoolrun_ledger_rollback_confirm_msg">将逐条向服务端核验归属后删除这 %1$d 条记录，是否继续？</string>
+    <string name="schoolrun_ledger_forget_confirm_title">清空本地账本</string>
+    <string name="schoolrun_ledger_forget_confirm_msg">确定清空当前账号的本地批次记录吗？该操作不会删除服务端已存在的跑步记录。</string>
+    <string name="schoolrun_ledger_adopt_found">已识别 %1$d 条同特征记录（%2$s，配速 %3$s/km）并登记至当前账号账本。</string>
+    <string name="schoolrun_ledger_adopt_none">服务端暂无可供识别的跑步记录。</string>
+    <string name="schoolrun_ledger_pruned_msg">已清理 %1$d 条失效或重复登记。</string>
+    <string name="schoolrun_ledger_forgotten_msg">已清空当前账号的本地账本。</string>
+    <string name="schoolrun_delete_done_msg">已删 %1$d 条 · 服务端已无 %2$d 条 · 跳过非本账号 %3$d 条</string>
+
+    <!-- Record Detail -->
+    <string name="schoolrun_detail_title">跑步记录详情</string>
+    <string name="schoolrun_detail_not_found">该记录在服务端已不存在。</string>
+    <string name="schoolrun_detail_field_record_id">记录编号</string>
+    <string name="schoolrun_detail_field_student">跑步人</string>
+    <string name="schoolrun_detail_field_start">开始时间</string>
+    <string name="schoolrun_detail_field_end">结束时间</string>
+    <string name="schoolrun_detail_field_created">服务端入库时间</string>
+    <string name="schoolrun_detail_field_distance">跑步距离</string>
+    <string name="schoolrun_detail_field_duration">跑步时长</string>
+    <string name="schoolrun_detail_field_pace">平均配速</string>
+    <string name="schoolrun_detail_field_calories">消耗热量</string>
+    <string name="schoolrun_detail_field_checkpoints">打卡进度</string>
+    <string name="schoolrun_detail_field_status">成绩状态</string>
+    <string name="schoolrun_detail_field_invalid_reason">无效原因</string>
+    <string name="schoolrun_detail_field_review">人工复核</string>
+    <string name="schoolrun_detail_review_none">未申请</string>
+    <string name="schoolrun_detail_review_pending">审核中</string>
+    <string name="schoolrun_detail_review_approved">已通过</string>
+    <string name="schoolrun_detail_review_rejected">已驳回</string>
+    <string name="schoolrun_detail_delete_action">删除此记录</string>
+</resources>
