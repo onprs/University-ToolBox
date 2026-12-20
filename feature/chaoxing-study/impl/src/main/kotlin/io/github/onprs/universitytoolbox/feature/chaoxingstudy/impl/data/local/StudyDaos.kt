@@ -12,6 +12,9 @@ interface StudyPlanDao {
     @Query("SELECT * FROM study_plans ORDER BY updatedAtMs DESC")
     fun observeAll(): Flow<List<StudyPlanEntity>>
 
+    @Query("SELECT * FROM study_plans WHERE accountId = :accountId ORDER BY updatedAtMs DESC")
+    fun observeByAccount(accountId: String): Flow<List<StudyPlanEntity>>
+
     @Query("SELECT * FROM study_plans WHERE planId = :planId LIMIT 1")
     fun observeById(planId: String): Flow<StudyPlanEntity?>
 
@@ -45,6 +48,9 @@ interface StudySnapshotDao {
     @Query("SELECT * FROM study_course_snapshots WHERE accountId = :accountId ORDER BY title ASC")
     fun observeByAccount(accountId: String): Flow<List<StudyCourseSnapshotEntity>>
 
+    @Query("SELECT * FROM study_course_snapshots WHERE accountId = :accountId ORDER BY title ASC")
+    suspend fun getByAccount(accountId: String): List<StudyCourseSnapshotEntity>
+
     @Query(
         "SELECT * FROM study_course_snapshots " +
             "WHERE accountId = :accountId AND courseId = :courseId AND clazzId = :clazzId LIMIT 1",
@@ -65,6 +71,14 @@ interface StudySnapshotDao {
 
     @Query("DELETE FROM study_course_snapshots WHERE accountId = :accountId")
     suspend fun deleteByAccount(accountId: String)
+
+    @Transaction
+    suspend fun replaceForAccount(accountId: String, snapshots: List<StudyCourseSnapshotEntity>) {
+        deleteByAccount(accountId)
+        if (snapshots.isNotEmpty()) {
+            upsertAll(snapshots)
+        }
+    }
 }
 
 @Dao

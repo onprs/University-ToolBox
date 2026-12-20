@@ -50,38 +50,43 @@ class StudyMediaTaskRunner @Inject constructor(
     private val storage: StudyPlanStorage,
     private val json: Json,
 ) {
-    suspend fun listCourses(accountId: String): AppResult<CxCourseListResult> {
-        val res = invokeWithSessionRepair(accountId) { session ->
+    suspend fun listCourses(accountId: String): AppResult<CxCourseListResult> =
+        invokeWithSessionRepair(accountId) { lease ->
             val params = buildJsonObject {
-                put("session", json.encodeToJsonElement(session))
+                put("session", json.encodeToJsonElement(lease.session))
             }
-            nativeGateway.invokeChaoxing<CxCourseListResult>("course.list", params)
+            nativeGateway.invokeChaoxing<CxCourseListResult>("course.list", params).also { res ->
+                if (res is AppResult.Success) {
+                    sessionAssembler.recordUpdatedSession(
+                        accountId,
+                        res.data.updatedSession,
+                        originGeneration = lease.generation,
+                    )
+                }
+            }
         }
-        if (res is AppResult.Success) {
-            sessionAssembler.recordUpdatedSession(accountId, res.data.updatedSession)
-        }
-        return res
-    }
 
     suspend fun discoverCourseSnapshot(
         accountId: String,
         courseRef: CxCourseRef,
         hint: CxCourseStructureHint?,
-    ): AppResult<CxCourseSnapshot> {
-        val res = invokeWithSessionRepair(accountId) { session ->
-            val params = buildJsonObject {
-                put("session", json.encodeToJsonElement(session))
-                put("course", json.encodeToJsonElement(courseRef))
-                if (hint != null) {
-                    put("hint", json.encodeToJsonElement(hint))
-                }
+    ): AppResult<CxCourseSnapshot> = invokeWithSessionRepair(accountId) { lease ->
+        val params = buildJsonObject {
+            put("session", json.encodeToJsonElement(lease.session))
+            put("course", json.encodeToJsonElement(courseRef))
+            if (hint != null) {
+                put("hint", json.encodeToJsonElement(hint))
             }
-            nativeGateway.invokeChaoxing<CxCourseSnapshot>("course.discover", params)
         }
-        if (res is AppResult.Success) {
-            sessionAssembler.recordUpdatedSession(accountId, res.data.updatedSession)
+        nativeGateway.invokeChaoxing<CxCourseSnapshot>("course.discover", params).also { res ->
+            if (res is AppResult.Success) {
+                sessionAssembler.recordUpdatedSession(
+                    accountId,
+                    res.data.updatedSession,
+                    originGeneration = lease.generation,
+                )
+            }
         }
-        return res
     }
 
     suspend fun updatePacing(pacing: CxPacingConfig): AppResult<Unit> = nativeGateway.updateChaoxingPacing(pacing)
@@ -94,17 +99,17 @@ class StudyMediaTaskRunner @Inject constructor(
     /** 带一次自动会话续期重试的学习通调用包装器（仅用于幂等读取/准备请求）。 */
     suspend fun <T> invokeWithSessionRepair(
         accountId: String,
-        block: suspend (CxSession) -> AppResult<T>,
+        block: suspend (StudySessionLease) -> AppResult<T>,
     ): AppResult<T> {
-        val session = when (val s = sessionAssembler.getOrBuildSession(accountId)) {
+        val lease = when (val s = sessionAssembler.acquireSessionLease(accountId)) {
             is AppResult.Success -> s.data
             is AppResult.Failure -> return s
         }
-        val first = block(session)
+        val first = block(lease)
         if (first is AppResult.Success) return first
         val err = StudyNativeErrorCodec.decode((first as AppResult.Failure).error.message)
         if (err.failureClass == "identity_invalid") {
-            val repaired = sessionAssembler.repairAndReloadSession(accountId)
+            val repaired = sessionAssembler.repairAndReloadSessionLease(accountId)
             if (repaired is AppResult.Success) {
                 return block(repaired.data)
             }
@@ -122,26 +127,33 @@ class StudyMediaTaskRunner @Inject constructor(
     suspend fun executeMediaTask(task: StudyTaskEntity, shouldContinue: () -> Boolean = { true }): AppResult<Unit> {
         val prepRes = prepareFreshMediaState(task)
         if (prepRes is AppResult.Failure) return prepRes
-        var (session, planElem, header) = (prepRes as AppResult.Success).data
+        val (lease, planElem, header) = (prepRes as AppResult.Success).data
         val durationSec = header.durationSec.takeIf { it > 0 } ?: task.durationSec
         if (header.passed) {
             return verifyAfterExecutionAsUnit(task)
         }
-        return runMediaStepLoop(task, session, planElem, durationSec, shouldContinue)
+        return runMediaStepLoop(task, lease, planElem, durationSec, shouldContinue)
     }
 
     /** 执行文档任务点学习进度上报，并在必要时触发独立平台核验。 */
     suspend fun executeDocumentTask(task: StudyTaskEntity): AppResult<Unit> {
-        val docRes = invokeWithSessionRepair(task.accountId) { session ->
+        val docRes = invokeWithSessionRepair(task.accountId) { lease ->
             val params = buildJsonObject {
-                put("session", json.encodeToJsonElement(session))
+                put("session", json.encodeToJsonElement(lease.session))
                 put("task", json.encodeToJsonElement(task.toCxTaskRef()))
             }
-            nativeGateway.invokeChaoxing<CxDocumentExecuteResult>("document.execute", params)
+            nativeGateway.invokeChaoxing<CxDocumentExecuteResult>("document.execute", params).also { res ->
+                if (res is AppResult.Success) {
+                    sessionAssembler.recordUpdatedSession(
+                        task.accountId,
+                        res.data.updatedSession,
+                        originGeneration = lease.generation,
+                    )
+                }
+            }
         }
         if (docRes is AppResult.Failure) return docRes
         val data = (docRes as AppResult.Success).data
-        sessionAssembler.recordUpdatedSession(task.accountId, data.updatedSession)
         val directConfirm = data.platformCompletion?.let { it.status == "confirmed" && it.passed } ?: false
         return if (directConfirm) {
             val nowMs = storage.timeProvider.currentTimeMillis()
@@ -164,16 +176,23 @@ class StudyMediaTaskRunner @Inject constructor(
     suspend fun verifyTaskStatus(taskId: String): AppResult<Boolean> {
         val task = storage.taskDao.getById(taskId)
             ?: return AppResult.Failure(DomainError.NotFound("未找到目标任务"))
-        val checkRes = invokeWithSessionRepair(task.accountId) { session ->
+        val checkRes = invokeWithSessionRepair(task.accountId) { lease ->
             val params = buildJsonObject {
-                put("session", json.encodeToJsonElement(session))
+                put("session", json.encodeToJsonElement(lease.session))
                 put("task", json.encodeToJsonElement(task.toCxTaskRef()))
             }
-            nativeGateway.invokeChaoxing<CxTaskCheckResult>("task.check", params)
+            nativeGateway.invokeChaoxing<CxTaskCheckResult>("task.check", params).also { res ->
+                if (res is AppResult.Success) {
+                    sessionAssembler.recordUpdatedSession(
+                        task.accountId,
+                        res.data.updatedSession,
+                        originGeneration = lease.generation,
+                    )
+                }
+            }
         }
         if (checkRes is AppResult.Failure) return checkRes
         val data = (checkRes as AppResult.Success).data
-        sessionAssembler.recordUpdatedSession(task.accountId, data.updatedSession)
         val confirmedPassed = data.check.status == "confirmed" && data.check.passed
         val nowMs = storage.timeProvider.currentTimeMillis()
         storage.taskDao.upsert(
@@ -229,27 +248,27 @@ class StudyMediaTaskRunner @Inject constructor(
 
     private suspend fun runMediaStepLoop(
         task: StudyTaskEntity,
-        initialSession: CxSession,
+        initialLease: StudySessionLease,
         initialPlan: JsonElement,
         durationSec: Int,
         shouldContinue: () -> Boolean,
     ): AppResult<Unit> {
-        var session = initialSession
+        var lease = initialLease
         var planElem = initialPlan
         var eventCode = EVENT_PLAY_START
         var finished = false
         while (!finished && shouldContinue()) {
-            val stepRes = performMediaStepWithRepair(task.accountId, session, planElem, eventCode, positionSec = null)
+            val stepRes = performMediaStepWithRepair(task.accountId, lease, planElem, eventCode, positionSec = null)
             if (stepRes is AppResult.Failure) return stepRes
-            val (nextSession, data) = (stepRes as AppResult.Success).data
-            session = nextSession
+            val (nextLease, data) = (stepRes as AppResult.Success).data
+            lease = nextLease
             planElem = data.plan ?: planElem
             val playedSec = data.observation.positionSeconds?.toInt() ?: task.playedSec
             if (shouldContinue()) {
                 persistMediaCheckpoint(task, planElem, playedSec)
             }
             if (data.completed || data.passed) {
-                val endRes = sendEndEventIfAtDuration(task.accountId, session, planElem, playedSec, durationSec)
+                val endRes = sendEndEventIfAtDuration(task.accountId, lease, planElem, playedSec, durationSec)
                 if (endRes is AppResult.Failure) return endRes
                 finished = true
             } else if (data.nextReportAfterMs <= 0L) {
@@ -264,7 +283,7 @@ class StudyMediaTaskRunner @Inject constructor(
 
     private suspend fun sendEndEventIfAtDuration(
         accountId: String,
-        session: CxSession,
+        lease: StudySessionLease,
         planElem: JsonElement,
         playedSec: Int,
         durationSec: Int,
@@ -272,7 +291,7 @@ class StudyMediaTaskRunner @Inject constructor(
         if (durationSec <= 0 || playedSec < durationSec) return AppResult.Success(Unit)
         val endRes = performMediaStepWithRepair(
             accountId = accountId,
-            session = session,
+            lease = lease,
             planElem = planElem,
             eventCode = EVENT_PLAY_END,
             positionSec = durationSec,
@@ -285,19 +304,23 @@ class StudyMediaTaskRunner @Inject constructor(
 
     private suspend fun prepareFreshMediaState(
         task: StudyTaskEntity,
-    ): AppResult<Triple<CxSession, JsonElement, CxMediaPlanHeader>> =
-        invokeWithSessionRepair(task.accountId) { activeSession ->
-            when (val prepRes = prepareMediaPlan(task, activeSession)) {
+    ): AppResult<Triple<StudySessionLease, JsonElement, CxMediaPlanHeader>> =
+        invokeWithSessionRepair(task.accountId) { activeLease ->
+            when (val prepRes = prepareMediaPlan(task, activeLease.session)) {
                 is AppResult.Failure -> prepRes
                 is AppResult.Success -> {
                     val header = runCatching {
                         json.decodeFromJsonElement<CxMediaPlanHeader>(prepRes.data)
                     }.getOrDefault(CxMediaPlanHeader())
                     header.updatedSession?.let { updated ->
-                        sessionAssembler.recordUpdatedSession(task.accountId, updated)
+                        sessionAssembler.recordUpdatedSession(
+                            task.accountId,
+                            updated,
+                            originGeneration = activeLease.generation,
+                        )
                     }
-                    val resolvedSession = header.updatedSession ?: activeSession
-                    AppResult.Success(Triple(resolvedSession, prepRes.data, header))
+                    val resolvedLease = activeLease.copy(session = header.updatedSession ?: activeLease.session)
+                    AppResult.Success(Triple(resolvedLease, prepRes.data, header))
                 }
             }
         }
@@ -316,30 +339,38 @@ class StudyMediaTaskRunner @Inject constructor(
 
     private suspend fun performMediaStepWithRepair(
         accountId: String,
-        session: CxSession,
+        lease: StudySessionLease,
         planElem: JsonElement,
         eventCode: Int,
         positionSec: Int?,
-    ): AppResult<Pair<CxSession, CxMediaStepResult>> {
-        val first = invokeMediaStep(session, planElem, eventCode, positionSec)
+    ): AppResult<Pair<StudySessionLease, CxMediaStepResult>> {
+        val first = invokeMediaStep(lease.session, planElem, eventCode, positionSec)
         if (first is AppResult.Success) {
-            val nextSession = first.data.updatedSession ?: session
-            sessionAssembler.recordUpdatedSession(accountId, first.data.updatedSession)
-            return AppResult.Success(nextSession to first.data)
+            sessionAssembler.recordUpdatedSession(
+                accountId,
+                first.data.updatedSession,
+                originGeneration = lease.generation,
+            )
+            val nextLease = lease.copy(session = first.data.updatedSession ?: lease.session)
+            return AppResult.Success(nextLease to first.data)
         }
         val parsed = StudyNativeErrorCodec.decode((first as AppResult.Failure).error.message)
         if (parsed.failureClass != "identity_invalid") {
             return first
         }
-        val repaired = sessionAssembler.repairAndReloadSession(accountId)
+        val repaired = sessionAssembler.repairAndReloadSessionLease(accountId)
         if (repaired is AppResult.Failure) return first
-        val retriedSession = (repaired as AppResult.Success).data
-        return when (val second = invokeMediaStep(retriedSession, planElem, eventCode, positionSec)) {
+        val retriedLease = (repaired as AppResult.Success).data
+        return when (val second = invokeMediaStep(retriedLease.session, planElem, eventCode, positionSec)) {
             is AppResult.Failure -> second
             is AppResult.Success -> {
-                val nextSession = second.data.updatedSession ?: retriedSession
-                sessionAssembler.recordUpdatedSession(accountId, second.data.updatedSession)
-                AppResult.Success(nextSession to second.data)
+                sessionAssembler.recordUpdatedSession(
+                    accountId,
+                    second.data.updatedSession,
+                    originGeneration = retriedLease.generation,
+                )
+                val nextLease = retriedLease.copy(session = second.data.updatedSession ?: retriedLease.session)
+                AppResult.Success(nextLease to second.data)
             }
         }
     }

@@ -60,6 +60,7 @@ import io.github.onprs.universitytoolbox.core.designsystem.component.ToolboxSect
 import io.github.onprs.universitytoolbox.core.designsystem.component.ToolboxStatusBadge
 import io.github.onprs.universitytoolbox.core.designsystem.theme.ToolboxRadius
 import io.github.onprs.universitytoolbox.core.designsystem.theme.ToolboxSpacing
+import io.github.onprs.universitytoolbox.core.designsystem.theme.ToolboxTheme
 import io.github.onprs.universitytoolbox.core.license.api.AccessDecision
 import io.github.onprs.universitytoolbox.core.license.api.LicenseTier
 import io.github.onprs.universitytoolbox.core.ui.DevStubBanner
@@ -124,15 +125,18 @@ fun StudyHubScreen(viewModel: StudyHubViewModel, onNavigate: (ChaoxingStudyNavKe
             onSyncCourses = viewModel::syncCourses,
             onOpenAccounts = openChaoxingAccounts,
             onOpenCourse = { course ->
-                onNavigate(
-                    ChaoxingStudyNavKey.CourseDetail(
-                        accountId = course.accountId,
-                        courseId = course.courseId,
-                        clazzId = course.clazzId,
-                        cpi = course.cpi,
-                        courseName = course.title,
-                    ),
-                )
+                val selectedId = state.selectedAccount?.accountId
+                if (selectedId == null || course.accountId == selectedId) {
+                    onNavigate(
+                        ChaoxingStudyNavKey.CourseDetail(
+                            accountId = course.accountId,
+                            courseId = course.courseId,
+                            clazzId = course.clazzId,
+                            cpi = course.cpi,
+                            courseName = course.title,
+                        ),
+                    )
+                }
             },
             onOpenPlan = { planId -> onNavigate(ChaoxingStudyNavKey.PlanRunner(planId)) },
             onPausePlan = viewModel::pausePlan,
@@ -300,7 +304,7 @@ private fun StudyHubList(
                 modifier = Modifier.fillMaxWidth(),
             )
         }
-        if (state.courses.isEmpty() && state.isSyncingCourses) {
+        if (state.courses.isEmpty() && (state.isSyncingCourses || !state.isCoursesLoaded)) {
             item(key = "syncing_courses") {
                 SyncingCoursesCard()
             }
@@ -327,7 +331,13 @@ private fun StudyHubList(
                 items = state.filteredCourses,
                 key = { "course_${it.accountId}_${it.courseId}_${it.clazzId}" },
             ) { course ->
-                CourseSnapshotCard(course = course, onClick = { onOpenCourse(course) })
+                val key = StudyHubUiState.courseKey(course)
+                CourseSnapshotCard(
+                    course = course,
+                    isSyncingProgress = key in state.syncingProgressCourseKeys,
+                    isProgressSynced = key in state.syncedProgressCourseKeys,
+                    onClick = { onOpenCourse(course) },
+                )
             }
         }
     }
@@ -444,68 +454,148 @@ private fun StudyPlanCard(
 }
 
 @Composable
-private fun CourseSnapshotCard(course: StudyCourseSnapshotEntity, onClick: () -> Unit) {
+private fun CourseSnapshotCard(
+    course: StudyCourseSnapshotEntity,
+    isSyncingProgress: Boolean,
+    isProgressSynced: Boolean,
+    onClick: () -> Unit,
+) {
+    val isCompleted = course.totalTaskPoints > 0 && course.passedTaskPoints >= course.totalTaskPoints
     ElevatedCard(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Row(
-            modifier = Modifier.padding(ToolboxSpacing.medium),
-            horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.mediumSmall),
-            verticalAlignment = Alignment.CenterVertically,
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(ToolboxSpacing.medium),
+            verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
         ) {
-            if (course.coverUrl.isNotBlank()) {
-                AsyncImage(
-                    model = course.coverUrl,
-                    contentDescription = null,
-                    contentScale = ContentScale.Crop,
-                    modifier = Modifier
-                        .size(width = 72.dp, height = 52.dp)
-                        .clip(RoundedCornerShape(ToolboxRadius.chip)),
-                )
-            } else {
-                Icon(
-                    imageVector = Icons.Outlined.School,
-                    contentDescription = null,
-                    tint = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.size(40.dp),
-                )
-            }
-            Column(
-                modifier = Modifier.weight(1f),
-                verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.mediumSmall),
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(
-                    text = course.title,
-                    style = MaterialTheme.typography.titleSmall,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (course.teacher.isNotBlank()) {
+                if (course.coverUrl.isNotBlank()) {
+                    AsyncImage(
+                        model = course.coverUrl,
+                        contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier
+                            .size(width = 72.dp, height = 52.dp)
+                            .clip(RoundedCornerShape(ToolboxRadius.chip)),
+                    )
+                } else {
+                    Icon(
+                        imageVector = Icons.Outlined.School,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(40.dp),
+                    )
+                }
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall),
+                ) {
                     Text(
-                        text = course.teacher,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = course.title,
+                        style = MaterialTheme.typography.titleSmall,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
                     )
+                    if (course.teacher.isNotBlank()) {
+                        Text(
+                            text = course.teacher,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
-                if (course.totalTaskPoints > 0) {
-                    Text(
-                        text = stringResource(
-                            R.string.chaoxing_study_hub_course_progress,
-                            course.passedTaskPoints,
-                            course.totalTaskPoints,
-                        ),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                when {
+                    course.platformState == "closed" -> ToolboxStatusBadge(
+                        text = stringResource(R.string.chaoxing_study_hub_course_closed),
+                        containerColor = MaterialTheme.colorScheme.surfaceVariant,
+                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+
+                    isCompleted -> ToolboxStatusBadge(
+                        text = stringResource(R.string.chaoxing_study_hub_course_completed),
+                        containerColor = ToolboxTheme.extendedColors.successContainer,
+                        contentColor = ToolboxTheme.extendedColors.onSuccessContainer,
                     )
                 }
             }
-            if (course.platformState == "closed") {
-                ToolboxStatusBadge(
-                    text = stringResource(R.string.chaoxing_study_hub_course_closed),
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            CourseProgressSection(
+                course = course,
+                isSyncingProgress = isSyncingProgress,
+                isProgressSynced = isProgressSynced,
+            )
         }
     }
 }
+
+@Composable
+private fun CourseProgressSection(
+    course: StudyCourseSnapshotEntity,
+    isSyncingProgress: Boolean,
+    isProgressSynced: Boolean,
+) {
+    val hasSyncedDetail = isProgressSynced ||
+        course.totalTaskPoints > 0 ||
+        course.platformModifiedAt > 0L ||
+        (course.chaptersJson.isNotBlank() && course.chaptersJson != "[]")
+    when {
+        course.totalTaskPoints > 0 -> {
+            val passed = course.passedTaskPoints.coerceIn(0, course.totalTaskPoints)
+            val progress = passed.toFloat() / course.totalTaskPoints.toFloat()
+            val percent = ((passed * PERCENT_SCALE) / course.totalTaskPoints).coerceIn(0, PERCENT_SCALE)
+            val barColor = if (passed >= course.totalTaskPoints) {
+                ToolboxTheme.extendedColors.success
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            Column(verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall)) {
+                ToolboxLinearProgressBar(progress = progress, color = barColor)
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = stringResource(
+                            R.string.chaoxing_study_hub_course_progress,
+                            passed,
+                            course.totalTaskPoints,
+                            percent,
+                        ),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = barColor,
+                    )
+                    if (isSyncingProgress) {
+                        CircularProgressIndicator(modifier = Modifier.size(12.dp), strokeWidth = 1.5.dp)
+                    }
+                }
+            }
+        }
+
+        isSyncingProgress -> {
+            Column(verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall)) {
+                ToolboxLinearProgressBar()
+                Text(
+                    text = stringResource(R.string.chaoxing_study_hub_course_syncing_progress),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+
+        hasSyncedDetail -> {
+            Text(
+                text = stringResource(R.string.chaoxing_study_hub_course_no_tasks),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+}
+
+private const val PERCENT_SCALE = 100

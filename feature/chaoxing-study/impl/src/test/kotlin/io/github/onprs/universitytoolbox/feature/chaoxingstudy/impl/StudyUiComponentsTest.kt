@@ -14,7 +14,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.SemanticsActions
 import androidx.compose.ui.test.SemanticsMatcher
 import androidx.compose.ui.test.assertIsDisplayed
+import androidx.compose.ui.test.assertIsOff
+import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.assertIsSelected
+import androidx.compose.ui.test.isToggleable
 import androidx.compose.ui.test.junit4.v2.createComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -146,32 +149,79 @@ class StudyUiComponentsTest {
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("网络连接异常").assertIsDisplayed()
 
-        stateHolder.value = CourseDetailUiState(
-            courseName = "高等数学",
-            isDiscovering = false,
-            hasSyncedChapters = true,
-            chapters = listOf(
-                CxChapter(
-                    chapterId = "ch1",
-                    number = "1.1",
-                    title = "极限概念",
-                    sortOrder = 1,
-                    attachments = listOf(
-                        CxAttachment(
-                            cardIndex = 0,
-                            objectId = "o1",
-                            taskPointId = "j1",
-                            kind = "video",
-                            title = "视频",
-                            passed = false,
-                        ),
+        val singleChapter = listOf(
+            CxChapter(
+                chapterId = "ch1",
+                number = "1.1",
+                title = "极限概念",
+                sortOrder = 1,
+                attachments = listOf(
+                    CxAttachment(
+                        cardIndex = 0,
+                        objectId = "o1",
+                        taskPointId = "j1",
+                        kind = "video",
+                        title = "视频",
+                        passed = false,
                     ),
                 ),
             ),
         )
+        stateHolder.value = CourseDetailUiState(
+            courseName = "高等数学",
+            isDiscovering = false,
+            hasSyncedChapters = true,
+            chapters = singleChapter,
+            selectedChapterIds = setOf("ch1"),
+        )
         composeTestRule.waitForIdle()
         composeTestRule.onNodeWithText("1.1 极限概念").assertIsDisplayed()
+        composeTestRule.onNodeWithText(context.getString(R.string.chaoxing_study_course_chapter_pending, 1))
+            .assertIsDisplayed()
+        composeTestRule.onNode(isToggleable()).assertIsOn()
         assertFalse(stateHolder.value.isDiscovering)
+
+        stateHolder.value = stateHolder.value.copy(selectedChapterIds = emptySet())
+        composeTestRule.waitForIdle()
+        composeTestRule.onNode(isToggleable()).assertIsOff()
+    }
+
+    @Test
+    fun `courseDetailBody never shows completed badge when filtered kind hides unfinished tasks`() {
+        val doneBadgeText = context.getString(R.string.chaoxing_study_course_chapter_done)
+        composeTestRule.setContent {
+            UniversityToolboxTheme {
+                CourseDetailBody(
+                    state = CourseDetailUiState(
+                        courseName = "高等数学",
+                        isDiscovering = false,
+                        hasSyncedChapters = true,
+                        enabledKinds = setOf("video"),
+                        chapters = listOf(
+                            CxChapter(
+                                chapterId = "ch_mixed",
+                                number = "1.2",
+                                title = "未完成测验章节",
+                                sortOrder = 2,
+                                attachments = listOf(
+                                    CxAttachment(0, "o1", "j1", "video", "视频", passed = true),
+                                    CxAttachment(0, "o2", "j2", "quiz", "章节测验", passed = false),
+                                ),
+                            ),
+                        ),
+                    ),
+                    modifier = Modifier.fillMaxSize(),
+                    onDiscover = {},
+                    onSelectAll = {},
+                    onClearSelection = {},
+                    onToggleChapter = {},
+                    onToggleKind = {},
+                    onSubmitModeChange = {},
+                )
+            }
+        }
+        composeTestRule.onNodeWithText("1.2 未完成测验章节").assertIsDisplayed()
+        composeTestRule.onNodeWithText(doneBadgeText).assertDoesNotExist()
     }
 
     @Test

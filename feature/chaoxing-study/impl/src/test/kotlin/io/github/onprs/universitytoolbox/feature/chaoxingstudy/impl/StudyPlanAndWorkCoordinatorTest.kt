@@ -46,17 +46,20 @@ import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.TikuR
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.TikuSolveAuditor
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeout
@@ -84,6 +87,7 @@ class StudyPlanAndWorkCoordinatorTest {
     private lateinit var tikuRepo: TikuRepository
     private lateinit var workCoordinator: StudyWorkCoordinator
     private lateinit var planCoordinator: StudyPlanCoordinator
+    private lateinit var coordinatorJob: CompletableJob
     private lateinit var fakeSessionProvider: FakeSessionProvider
     private lateinit var licenseEngine: MutableProLicenseEngine
     private val json = Json {
@@ -144,18 +148,20 @@ class StudyPlanAndWorkCoordinatorTest {
             json = json,
             timeProvider = timeProvider,
         )
+        coordinatorJob = SupervisorJob()
         planCoordinator = StudyPlanCoordinator(
             mediaRunner = mediaRunner,
             workCoordinator = workCoordinator,
             storage = storage,
             accessGuard = accessGuard,
             serviceController = NoopServiceController,
-            appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            appScope = CoroutineScope(coordinatorJob + Dispatchers.Unconfined),
         )
     }
 
     @After
     fun tearDown() {
+        runBlocking { coordinatorJob.cancelAndJoin() }
         db.close()
     }
 
@@ -183,6 +189,9 @@ class StudyPlanAndWorkCoordinatorTest {
         awaitPlanSettled(plan.planId)
         val tasks = db.taskDao().getByPlan(plan.planId)
         assertEquals(StudyTaskStatus.COMPLETED, tasks.first { it.kind == "document" }.status)
+        val afterDocSnap = db.snapshotDao().getCourse("acc-1", "c1", "cl1")
+        assertEquals(2, afterDocSnap?.totalTaskPoints)
+        assertEquals(1, afterDocSnap?.passedTaskPoints)
 
         val quizTask = tasks.first { it.kind == "quiz" }
         assertEquals(StudyTaskStatus.WAITING_REVIEW, quizTask.status)
@@ -196,6 +205,9 @@ class StudyPlanAndWorkCoordinatorTest {
         assertTrue(verifyRes is AppResult.Success && verifyRes.data)
         assertEquals(StudyTaskStatus.COMPLETED, db.taskDao().getById(quizTask.taskId)?.status)
         assertEquals(StudyPlanStatus.COMPLETED, db.planDao().getById(plan.planId)?.status)
+        val afterAllSnap = db.snapshotDao().getCourse("acc-1", "c1", "cl1")
+        assertEquals(2, afterAllSnap?.totalTaskPoints)
+        assertEquals(2, afterAllSnap?.passedTaskPoints)
     }
 
     @Test

@@ -270,22 +270,30 @@ class StudyWorkCoordinator @Inject constructor(
         if (secretFontAssetManager.refreshStatus().isDownloaded) {
             secretFontAssetManager.ensureLoadedForQuiz()
         }
-        val session = when (val res = sessionAssembler.getOrBuildSession(task.accountId)) {
+        val lease = when (val res = sessionAssembler.acquireSessionLease(task.accountId)) {
             is AppResult.Success -> res.data
             is AppResult.Failure -> return res
         }
-        val first = invokeReadWork(session, task)
+        val first = invokeReadWork(lease.session, task)
         if (first is AppResult.Success) {
-            sessionAssembler.recordUpdatedSession(task.accountId, first.data.updatedSession)
+            sessionAssembler.recordUpdatedSession(
+                task.accountId,
+                first.data.updatedSession,
+                originGeneration = lease.generation,
+            )
             return first
         }
         val parsedErr = StudyNativeErrorCodec.decode((first as AppResult.Failure).error.message)
         if (parsedErr.failureClass == "identity_invalid") {
-            val repaired = sessionAssembler.repairAndReloadSession(task.accountId)
+            val repaired = sessionAssembler.repairAndReloadSessionLease(task.accountId)
             if (repaired is AppResult.Success) {
-                val retried = invokeReadWork(repaired.data, task)
+                val retried = invokeReadWork(repaired.data.session, task)
                 if (retried is AppResult.Success) {
-                    sessionAssembler.recordUpdatedSession(task.accountId, retried.data.updatedSession)
+                    sessionAssembler.recordUpdatedSession(
+                        task.accountId,
+                        retried.data.updatedSession,
+                        originGeneration = repaired.data.generation,
+                    )
                 }
                 return retried
             }
@@ -392,19 +400,28 @@ class StudyWorkCoordinator @Inject constructor(
     ): AppResult<String> {
         val prepRes = prepareWorkSubmitPlan(task, fingerprint, drafts)
         if (prepRes is AppResult.Failure) return prepRes
-        val (activeSession, planElem, parsedPlan) = (prepRes as AppResult.Success).data
-        sessionAssembler.recordUpdatedSession(task.accountId, parsedPlan.updatedSession)
+        val (originLease, planElem, parsedPlan) = (prepRes as AppResult.Success).data
+        sessionAssembler.recordUpdatedSession(
+            task.accountId,
+            parsedPlan.updatedSession,
+            originGeneration = originLease.generation,
+        )
         if (parsedPlan.alreadySubmitted) {
             return verifyPostSubmission(task, onVerifyAfterSubmit, drafts.size)
         }
+        val commitSession = parsedPlan.updatedSession ?: originLease.session
         val commitParams = buildJsonObject {
-            put("session", json.encodeToJsonElement(activeSession))
+            put("session", json.encodeToJsonElement(commitSession))
             put("plan", planElem)
         }
         val commitRes = nativeGateway.invokeChaoxing<CxWorkSubmitResult>("work.commit_submit", commitParams)
         return when (commitRes) {
             is AppResult.Success -> {
-                sessionAssembler.recordUpdatedSession(task.accountId, commitRes.data.updatedSession)
+                sessionAssembler.recordUpdatedSession(
+                    task.accountId,
+                    commitRes.data.updatedSession,
+                    originGeneration = originLease.generation,
+                )
                 verifyPostSubmission(task, onVerifyAfterSubmit, drafts.size)
             }
 
@@ -424,15 +441,15 @@ class StudyWorkCoordinator @Inject constructor(
         task: StudyTaskEntity,
         fingerprint: String,
         drafts: List<StudyWorkDraftEntity>,
-    ): AppResult<Triple<CxSession, JsonElement, CxWorkPrepareSubmitResult>> {
-        val sessionRes = sessionAssembler.getOrBuildSession(task.accountId)
-        if (sessionRes is AppResult.Failure) return sessionRes
-        val session = (sessionRes as AppResult.Success).data
+    ): AppResult<Triple<StudySessionLease, JsonElement, CxWorkPrepareSubmitResult>> {
+        val leaseRes = sessionAssembler.acquireSessionLease(task.accountId)
+        if (leaseRes is AppResult.Failure) return leaseRes
+        val lease = (leaseRes as AppResult.Success).data
         val answers = drafts.map { draft ->
             CxWorkAnswer(questionId = draft.questionId, values = decodeValues(draft.mappedValuesJson))
         }
         val prepareParams = buildJsonObject {
-            put("session", json.encodeToJsonElement(session))
+            put("session", json.encodeToJsonElement(lease.session))
             put("task", json.encodeToJsonElement(task.toCxTaskRef()))
             put("fingerprint", fingerprint)
             put("answers", json.encodeToJsonElement(answers))
@@ -445,7 +462,7 @@ class StudyWorkCoordinator @Inject constructor(
         }.getOrElse { err ->
             return AppResult.Failure(DomainError.Unknown("提交表单解析失败：${err.message}", cause = err))
         }
-        return AppResult.Success(Triple(parsedPlan.updatedSession ?: session, planElem, parsedPlan))
+        return AppResult.Success(Triple(lease, planElem, parsedPlan))
     }
 
     private suspend fun verifyPostSubmission(

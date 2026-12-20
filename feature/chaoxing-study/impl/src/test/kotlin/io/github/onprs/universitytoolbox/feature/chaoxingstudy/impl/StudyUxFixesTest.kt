@@ -1,6 +1,9 @@
 package io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl
 
 import android.content.Context
+import androidx.lifecycle.ViewModel
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.ViewModelStore
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
 import io.github.onprs.universitytoolbox.core.byebyeocsnative.NativeHostCache
@@ -44,17 +47,20 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.CompletableJob
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.runTest
@@ -87,6 +93,8 @@ class StudyUxFixesTest {
     private lateinit var sessionProvider: MutableFakeSessionProvider
     private lateinit var licenseEngine: MutableProLicenseEngine
     private lateinit var licenseCoordinator: LicenseCoordinator
+    private lateinit var viewModelStore: ViewModelStore
+    private val coordinatorJobs = CopyOnWriteArrayList<CompletableJob>()
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -95,6 +103,8 @@ class StudyUxFixesTest {
     @Before
     fun setUp() {
         Dispatchers.setMain(UnconfinedTestDispatcher())
+        viewModelStore = ViewModelStore()
+        coordinatorJobs.clear()
         context = ApplicationProvider.getApplicationContext()
         db = Room.inMemoryDatabaseBuilder(context, ChaoxingStudyDatabase::class.java)
             .allowMainThreadQueries()
@@ -144,21 +154,37 @@ class StudyUxFixesTest {
             json = json,
             timeProvider = timeProvider,
         )
+        val mainJob = SupervisorJob().also { coordinatorJobs.add(it) }
         planCoordinator = StudyPlanCoordinator(
             mediaRunner = mediaRunner,
             workCoordinator = workCoordinator,
             storage = storage,
             accessGuard = accessGuard,
             serviceController = NoopServiceController,
-            appScope = CoroutineScope(SupervisorJob() + Dispatchers.Unconfined),
+            appScope = CoroutineScope(mainJob + Dispatchers.Unconfined),
         )
     }
 
     @After
     fun tearDown() {
+        viewModelStore.clear()
+        runBlocking {
+            coordinatorJobs.forEach { it.cancelAndJoin() }
+        }
+        coordinatorJobs.clear()
         File(context.noBackupFilesDir, SecretFontAssetManager.ASSET_DIR_NAME).deleteRecursively()
         db.close()
         Dispatchers.resetMain()
+    }
+
+    private inline fun <reified T : ViewModel> trackViewModel(key: String, crossinline create: () -> T): T {
+        val factory = object : ViewModelProvider.Factory {
+            override fun <VM : ViewModel> create(modelClass: Class<VM>): VM {
+                @Suppress("UNCHECKED_CAST")
+                return create() as VM
+            }
+        }
+        return ViewModelProvider(viewModelStore, factory)[key, T::class.java]
     }
 
     @Test
@@ -183,12 +209,14 @@ class StudyUxFixesTest {
             ),
         )
 
-        val viewModel = StudyHubViewModel(
-            sessionProvider = sessionProvider,
-            planCoordinator = planCoordinator,
-            licenseCoordinator = licenseCoordinator,
-            remoteGovernanceRepository = FakeGovernanceRepo,
-        )
+        val viewModel = trackViewModel("hub_auto") {
+            StudyHubViewModel(
+                sessionProvider = sessionProvider,
+                planCoordinator = planCoordinator,
+                licenseCoordinator = licenseCoordinator,
+                remoteGovernanceRepository = FakeGovernanceRepo,
+            )
+        }
 
         val firstState = awaitState(viewModel.uiState) {
             !it.isSyncingCourses && it.courses.any { c -> c.title == "计算机网络" }
@@ -233,7 +261,9 @@ class StudyUxFixesTest {
                 sharedAccount("acc-2", "uid-2", "李四", active = true),
             ),
         )
-        val vm = StudyHubViewModel(sessionProvider, planCoordinator, licenseCoordinator, FakeGovernanceRepo)
+        val vm = trackViewModel("hub_unlock") {
+            StudyHubViewModel(sessionProvider, planCoordinator, licenseCoordinator, FakeGovernanceRepo)
+        }
         assertTrue(syncCalls.isEmpty())
 
         licenseEngine.setUnlockedPro()
@@ -267,6 +297,7 @@ class StudyUxFixesTest {
         val asyncCoordinator = createAsyncCoordinator()
         val job1Started = CountDownLatch(1)
         val releaseJob1 = CountDownLatch(1)
+        val job1Returned = CountDownLatch(1)
         val job3Started = CountDownLatch(1)
         val releaseJob3 = CountDownLatch(1)
         var acc1Calls = 0
@@ -275,7 +306,11 @@ class StudyUxFixesTest {
                 if (paramsJson.contains("uid-1")) {
                     if (++acc1Calls == 1) {
                         job1Started.countDown()
-                        releaseJob1.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        try {
+                            releaseJob1.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+                        } finally {
+                            job1Returned.countDown()
+                        }
                     } else {
                         job3Started.countDown()
                         releaseJob3.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS)
@@ -297,7 +332,9 @@ class StudyUxFixesTest {
             ),
         )
 
-        val vm = StudyHubViewModel(sessionProvider, asyncCoordinator, licenseCoordinator, FakeGovernanceRepo)
+        val vm = trackViewModel("hub_cancel") {
+            StudyHubViewModel(sessionProvider, asyncCoordinator, licenseCoordinator, FakeGovernanceRepo)
+        }
         val collectorJob = backgroundScope.launch(Dispatchers.Unconfined) { vm.uiState.collect {} }
         assertTrue(job1Started.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
@@ -306,7 +343,7 @@ class StudyUxFixesTest {
         assertTrue(job3Started.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
 
         releaseJob1.countDown()
-        withContext(Dispatchers.Default) { Thread.sleep(CANCEL_SETTLE_WAIT_MS) }
+        assertTrue(job1Returned.await(WAIT_TIMEOUT_MS, TimeUnit.MILLISECONDS))
         assertTrue(vm.uiState.value.isSyncingCourses)
 
         releaseJob3.countDown()
@@ -348,13 +385,14 @@ class StudyUxFixesTest {
             json = json,
             timeProvider = TimeProvider { FIXED_NOW_MS },
         )
+        val job = SupervisorJob().also { coordinatorJobs.add(it) }
         return StudyPlanCoordinator(
             mediaRunner = mediaRunner,
             workCoordinator = workCoord,
             storage = storage,
             accessGuard = accessGuard,
             serviceController = NoopServiceController,
-            appScope = CoroutineScope(SupervisorJob() + dispatchers.io),
+            appScope = CoroutineScope(job + dispatchers.io),
         )
     }
 
@@ -376,20 +414,38 @@ class StudyUxFixesTest {
                 }
             }
             val navKey = ChaoxingStudyNavKey.CourseDetail("acc-1", "c_prune", "cl1", "cp1", "编译原理")
-            val vm = CourseDetailViewModel(navKey, planCoordinator, prefs)
+            val vm = trackViewModel("detail_prune") { CourseDetailViewModel(navKey, planCoordinator, prefs) }
             val initial = awaitState(vm.uiState) { !it.isDiscovering && !it.isInitializing && it.chapters.size == 2 }
+            // 进入课程后自动显式勾选所有含待完成任务点的章节，与底部数量完全一致
+            assertEquals(setOf("ch1", "ch2"), initial.selectedChapterIds)
+            assertEquals(2, initial.selectedChapterCount)
             assertEquals(2, initial.pendingTaskCount)
+            assertEquals(2, initial.totalTaskPointCount)
+            assertEquals(0, initial.passedTaskPointCount)
 
-            vm.toggleChapter("ch1")
+            // 取消勾选 ch2，仅保留 ch1 选中
+            vm.toggleChapter("ch2")
             val selected = awaitState(vm.uiState) { it.selectedChapterIds == setOf("ch1") }
+            assertEquals(1, selected.selectedChapterCount)
             assertEquals(1, selected.pendingTaskCount)
 
+            // 刷新后 ch1 已关闭，应从已选集合裁剪且不再隐式回退为全选
             vm.discoverCourse()
             val afterRefresh = awaitState(vm.uiState) {
                 !it.isDiscovering && it.chapters.firstOrNull { c -> c.chapterId == "ch1" }?.closed == true
             }
             assertTrue(afterRefresh.selectedChapterIds.isEmpty())
-            assertEquals(1, afterRefresh.pendingTaskCount)
+            assertEquals(0, afterRefresh.pendingTaskCount)
+
+            // 点击“全选待完成”仅勾选仍开放且有待完成任务点的 ch2
+            vm.selectAllChapters()
+            val reselected = awaitState(vm.uiState) { it.selectedChapterIds == setOf("ch2") }
+            assertEquals(1, reselected.pendingTaskCount)
+
+            // 点击“清空”后已选与待完成计数同步归零
+            vm.clearChapterSelection()
+            val cleared = awaitState(vm.uiState) { it.selectedChapterIds.isEmpty() }
+            assertEquals(0, cleared.pendingTaskCount)
         }
 
     @Test
@@ -423,7 +479,7 @@ class StudyUxFixesTest {
             cpi = "cp1",
             courseName = "高等数学",
         )
-        val okViewModel = CourseDetailViewModel(navKey, planCoordinator, prefs)
+        val okViewModel = trackViewModel("detail_ok") { CourseDetailViewModel(navKey, planCoordinator, prefs) }
         val loaded = awaitState(okViewModel.uiState) { !it.isDiscovering && it.chapters.isNotEmpty() }
         assertEquals(1, loaded.chapters.size)
         assertEquals(1, loaded.pendingTaskCount)
@@ -437,7 +493,7 @@ class StudyUxFixesTest {
             }
         }
         val errKey = navKey.copy(courseId = "c_err")
-        val errViewModel = CourseDetailViewModel(errKey, planCoordinator, prefs)
+        val errViewModel = trackViewModel("detail_err") { CourseDetailViewModel(errKey, planCoordinator, prefs) }
         val failed = awaitState(errViewModel.uiState) { !it.isDiscovering && it.discoverError != null }
         assertTrue(failed.chapters.isEmpty())
         assertEquals("课程目录请求超时", failed.discoverError)
@@ -450,7 +506,9 @@ class StudyUxFixesTest {
         file.writeBytes(byteArrayOf(1, 2, 3, 4))
         bridge.fontLoaded = true
 
-        val vm = CacheAndUsageViewModel(tikuRepo, prefs, planCoordinator, fontManager)
+        val vm = trackViewModel("cache_font") {
+            CacheAndUsageViewModel(tikuRepo, prefs, planCoordinator, fontManager)
+        }
         val ready = awaitState(vm.uiState) { it.secretFontState.isStatusReady && it.secretFontState.isDownloaded }
         assertTrue(ready.secretFontState.isLoadedInMemory)
 
@@ -495,7 +553,7 @@ class StudyUxFixesTest {
 
             val emitted = CopyOnWriteArrayList<CourseDetailUiState>()
             val navKey = ChaoxingStudyNavKey.CourseDetail("acc-1", "c_lag", "cl1", "cp1", "数据结构")
-            val vm = CourseDetailViewModel(navKey, laggedCoordinator, prefs)
+            val vm = trackViewModel("detail_lag") { CourseDetailViewModel(navKey, laggedCoordinator, prefs) }
             val collectJob = backgroundScope.launch(Dispatchers.Unconfined) {
                 vm.uiState.collect { emitted.add(it) }
             }
@@ -537,7 +595,7 @@ class StudyUxFixesTest {
             }
         }
         val navKey = ChaoxingStudyNavKey.CourseDetail("acc-1", "c_fast", "cl1", "cp1", "编译原理")
-        val vm = CourseDetailViewModel(navKey, fastCoordinator, prefs)
+        val vm = trackViewModel("detail_fast") { CourseDetailViewModel(navKey, fastCoordinator, prefs) }
         val collectJob = backgroundScope.launch(Dispatchers.Unconfined) { vm.uiState.collect {} }
 
         awaitState(vm.uiState) { !it.isInitializing && !it.isDiscovering && it.chapters.size == 2 }
@@ -546,15 +604,13 @@ class StudyUxFixesTest {
         awaitState(vm.uiState) { it.chapters.isEmpty() }
 
         // 活跃订阅且 baseline == null 时触发快发射，紧接删库发射 null 验证 lastObserved CAS 已清空 pending
-        vm.discoverCourse()
-        awaitState(vm.uiState) { !it.isDiscovering && it.chapters.size == 2 }
+        awaitDiscoverCompleted(vm)
         db.snapshotDao().deleteByAccount("acc-1")
         fastDao.emitCourse(null)
         val afterFastEmitDelete = awaitState(vm.uiState) { it.chapters.isEmpty() }
         assertTrue(afterFastEmitDelete.chapters.isEmpty())
 
-        vm.discoverCourse()
-        awaitState(vm.uiState) { !it.isDiscovering && it.chapters.size == 2 }
+        awaitDiscoverCompleted(vm)
         val roomRow = db.snapshotDao().getCourse("acc-1", "c_fast", "cl1")!!
         fastDao.emitCourse(
             roomRow.copy(
@@ -581,31 +637,35 @@ class StudyUxFixesTest {
             }
         }
         val navKey = ChaoxingStudyNavKey.CourseDetail("acc-1", "c_same", "cl1", "cp1", "编译原理")
-        val vm = CourseDetailViewModel(navKey, coordinator, prefs)
+        val vm = trackViewModel("detail_same") { CourseDetailViewModel(navKey, coordinator, prefs) }
         val collectJob = backgroundScope.launch(Dispatchers.Unconfined) { vm.uiState.collect {} }
 
         awaitState(vm.uiState) { !it.isInitializing && !it.isDiscovering && it.chapters.size == 2 }
         // 同时间戳且内容完全一致的刷新，MutableStateFlow 去重不会重发 onEach
-        vm.discoverCourse()
-        awaitState(vm.uiState) { !it.isDiscovering && it.chapters.size == 2 }
+        awaitDiscoverCompleted(vm)
 
         // 以相同时间戳 FIXED_NOW_MS 发出空章节快照，验证 pendingDiscovered 已在 syncState.update 时清空
         val row = db.snapshotDao().getCourse("acc-1", "c_same", "cl1")!!
         dao.emitCourse(row.copy(chaptersJson = "[]", syncedAtMs = FIXED_NOW_MS))
         assertTrue(awaitState(vm.uiState) { it.chapters.isEmpty() }.chapters.isEmpty())
 
-        vm.discoverCourse()
-        awaitState(vm.uiState) { !it.isDiscovering && it.chapters.size == 2 }
+        awaitDiscoverCompleted(vm)
         db.snapshotDao().deleteByAccount("acc-1")
         dao.emitCourse(null)
         assertTrue(awaitState(vm.uiState) { it.chapters.isEmpty() }.chapters.isEmpty())
         collectJob.cancel()
     }
+
+    private suspend fun awaitDiscoverCompleted(vm: CourseDetailViewModel) {
+        vm.clearMessage()
+        awaitState(vm.uiState) { it.statusMessage == null }
+        vm.discoverCourse()
+        awaitState(vm.uiState) { !it.isDiscovering && it.statusMessage != null && it.chapters.size == 2 }
+    }
 }
 
 private const val FIXED_NOW_MS = 1_750_000_000_000L
 private const val WAIT_TIMEOUT_MS = 5_000L
-private const val CANCEL_SETTLE_WAIT_MS = 150L
 private const val CX_TWO_OPEN_CHAPTERS = """{
     "schema_version":"v1","ok":true,"data":{
         "course":{"course_id":"c_prune","class_id":"cl1","cpi":"cp1"},

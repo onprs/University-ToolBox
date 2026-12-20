@@ -48,13 +48,43 @@ data class CourseDetailUiState(
             .filter { it.isNotBlank() }
             .toSet()
 
+    val pendingSelectableChapterIds: Set<String>
+        get() = computePendingSelectableChapterIds(chapters, enabledKinds)
+
+    val totalTaskPointCount: Int
+        get() = chapters
+            .filterNot { it.isGroup || it.closed }
+            .flatMap { it.attachments }
+            .count { it.taskPointId.isNotBlank() }
+
+    val passedTaskPointCount: Int
+        get() = chapters
+            .filterNot { it.isGroup || it.closed }
+            .flatMap { it.attachments }
+            .count { it.taskPointId.isNotBlank() && it.passed }
+
+    val selectedChapterCount: Int
+        get() = selectedChapterIds.size
+
     val pendingTaskCount: Int
         get() = chapters
             .filterNot { it.isGroup || it.closed }
-            .filter { selectedChapterIds.isEmpty() || it.chapterId in selectedChapterIds }
+            .filter { it.chapterId in selectedChapterIds }
             .flatMap { it.attachments }
             .count { !it.passed && it.taskPointId.isNotBlank() && it.kind in enabledKinds }
 }
+
+private fun computePendingSelectableChapterIds(chapters: List<CxChapter>, enabledKinds: Set<String>): Set<String> =
+    chapters
+        .asSequence()
+        .filterNot { it.isGroup || it.closed || it.chapterId.isBlank() }
+        .filter { chapter ->
+            chapter.attachments.any { att ->
+                !att.passed && att.taskPointId.isNotBlank() && att.kind in enabledKinds
+            }
+        }
+        .map { it.chapterId }
+        .toSet()
 
 @HiltViewModel(assistedFactory = CourseDetailViewModel.Factory::class)
 class CourseDetailViewModel @AssistedInject constructor(
@@ -68,7 +98,7 @@ class CourseDetailViewModel @AssistedInject constructor(
         fun create(navKey: ChaoxingStudyNavKey.CourseDetail): CourseDetailViewModel
     }
 
-    private val selectedChapterIds = MutableStateFlow<Set<String>>(emptySet())
+    private val selectionState = MutableStateFlow(ChapterSelectionState())
     private val enabledKinds = MutableStateFlow(StudyPlanCoordinator.SUPPORTED_KINDS)
     private val workSubmitMode = MutableStateFlow(WorkSubmitMode.REVIEW)
     private val syncState = MutableStateFlow(CourseDetailSyncState())
@@ -97,19 +127,19 @@ class CourseDetailViewModel @AssistedInject constructor(
         }
 
     private val selectionFlow = combine(
-        selectedChapterIds,
+        selectionState,
         enabledKinds,
         workSubmitMode,
-    ) { chapters, kinds, mode ->
-        Triple(chapters, kinds, mode)
+    ) { selection, kinds, mode ->
+        Triple(selection, kinds, mode)
     }
 
     val uiState: StateFlow<CourseDetailUiState> = combine(
         observedSnapshotFlow,
         selectionFlow,
         syncState,
-    ) { snapshot, (selectedChapters, kinds, mode), sync ->
-        val decoded = snapshot?.let { planCoordinator.decodeChapters(it.chaptersJson) }.orEmpty()
+    ) { snapshot, (selection, kinds, mode), sync ->
+        val decoded = snapshot?.let { StudyPlanCoordinator.decodeChapters(it.chaptersJson) }.orEmpty()
         val pending = sync.pendingDiscovered
         val usePending = shouldUsePendingDiscovered(snapshot, pending)
         val effectiveChapters = if (usePending && pending != null) pending.snapshot.chapters else decoded
@@ -128,11 +158,16 @@ class CourseDetailViewModel @AssistedInject constructor(
             .map { it.chapterId }
             .filter { it.isNotBlank() }
             .toSet()
+        val effectiveSelectedIds = if (selection.hasUserCustomized) {
+            selection.selectedIds.intersect(selectableIds)
+        } else {
+            computePendingSelectableChapterIds(effectiveChapters, kinds)
+        }
         CourseDetailUiState(
             courseName = effectiveTitle,
             teacher = effectiveTeacher,
             chapters = effectiveChapters,
-            selectedChapterIds = selectedChapters.intersect(selectableIds),
+            selectedChapterIds = effectiveSelectedIds,
             enabledKinds = kinds,
             workSubmitMode = mode,
             isInitializing = sync.isInitializing,
@@ -153,7 +188,7 @@ class CourseDetailViewModel @AssistedInject constructor(
             try {
                 workSubmitMode.value = preferencesRepository.getCurrentSettings().defaultWorkSubmitMode
                 val existing = planCoordinator.getCourseSnapshot(navKey.accountId, navKey.courseId, navKey.clazzId)
-                if (existing == null || planCoordinator.decodeChapters(existing.chaptersJson).isEmpty()) {
+                if (existing == null || StudyPlanCoordinator.decodeChapters(existing.chaptersJson).isEmpty()) {
                     discoverCourse()
                 } else {
                     syncState.update { it.copy(hasSyncedChapters = true) }
@@ -182,7 +217,13 @@ class CourseDetailViewModel @AssistedInject constructor(
                             .map { it.chapterId }
                             .filter { it.isNotBlank() }
                             .toSet()
-                        selectedChapterIds.value = selectedChapterIds.value.intersect(validIds)
+                        selectionState.update { current ->
+                            if (current.hasUserCustomized) {
+                                current.copy(selectedIds = current.selectedIds.intersect(validIds))
+                            } else {
+                                current
+                            }
+                        }
                         val persisted = planCoordinator.getCourseSnapshot(
                             accountId = navKey.accountId,
                             courseId = navKey.courseId,
@@ -192,6 +233,10 @@ class CourseDetailViewModel @AssistedInject constructor(
                             PendingDiscoveredSnapshot(
                                 snapshot = res.data,
                                 baselineHadRow = baseline != null,
+                                baselineSyncedAtMs = baseline?.syncedAtMs,
+                                baselineChaptersJson = baseline?.chaptersJson,
+                                baselineTitle = baseline?.title,
+                                baselineTeacher = baseline?.teacher,
                                 persistedSyncedAtMs = row.syncedAtMs,
                                 persistedChaptersJson = row.chaptersJson,
                                 persistedTitle = row.title,
@@ -232,20 +277,32 @@ class CourseDetailViewModel @AssistedInject constructor(
     }
 
     fun toggleChapter(chapterId: String) {
-        if (chapterId !in uiState.value.selectableChapterIds) return
-        val current = selectedChapterIds.value.toMutableSet()
-        if (!current.add(chapterId)) {
-            current.remove(chapterId)
+        val state = uiState.value
+        if (chapterId !in state.selectableChapterIds) return
+        selectionState.update { current ->
+            val base = if (current.hasUserCustomized) {
+                current.selectedIds.intersect(state.selectableChapterIds)
+            } else {
+                state.pendingSelectableChapterIds
+            }
+            val next = base.toMutableSet()
+            if (!next.add(chapterId)) {
+                next.remove(chapterId)
+            }
+            ChapterSelectionState(selectedIds = next, hasUserCustomized = true)
         }
-        selectedChapterIds.value = current
     }
 
     fun selectAllChapters() {
-        selectedChapterIds.value = uiState.value.selectableChapterIds
+        val state = uiState.value
+        selectionState.value = ChapterSelectionState(
+            selectedIds = state.pendingSelectableChapterIds,
+            hasUserCustomized = true,
+        )
     }
 
     fun clearChapterSelection() {
-        selectedChapterIds.value = emptySet()
+        selectionState.value = ChapterSelectionState(selectedIds = emptySet(), hasUserCustomized = true)
     }
 
     fun toggleKind(kind: String) {
@@ -264,6 +321,11 @@ class CourseDetailViewModel @AssistedInject constructor(
 
     fun createAndStartPlan(onPlanCreated: (String) -> Unit) {
         if (syncState.value.isCreatingPlan) return
+        val state = uiState.value
+        if (state.selectedChapterIds.isEmpty()) {
+            syncState.update { it.copy(statusMessage = "请至少选择一个包含待完成任务点的章节") }
+            return
+        }
         viewModelScope.launch {
             syncState.update { it.copy(isCreatingPlan = true, statusMessage = null) }
             try {
@@ -272,7 +334,6 @@ class CourseDetailViewModel @AssistedInject constructor(
                     classId = navKey.clazzId,
                     cpi = navKey.cpi,
                 )
-                val state = uiState.value
                 val result = planCoordinator.createAndStartPlan(
                     accountId = navKey.accountId,
                     courseRef = ref,
@@ -314,8 +375,18 @@ class CourseDetailViewModel @AssistedInject constructor(
             snapshot.chaptersJson == pending.persistedChaptersJson &&
             snapshot.title == pending.persistedTitle &&
             snapshot.teacher == pending.persistedTeacher
-        return !caughtUpExact
+        if (caughtUpExact) return false
+        return pending.baselineHadRow &&
+            snapshot.syncedAtMs == pending.baselineSyncedAtMs &&
+            snapshot.chaptersJson == pending.baselineChaptersJson &&
+            snapshot.title == pending.baselineTitle &&
+            snapshot.teacher == pending.baselineTeacher
     }
+
+    private data class ChapterSelectionState(
+        val selectedIds: Set<String> = emptySet(),
+        val hasUserCustomized: Boolean = false,
+    )
 
     private sealed interface ObservedSnapshot {
         data object Unset : ObservedSnapshot
@@ -336,6 +407,10 @@ class CourseDetailViewModel @AssistedInject constructor(
     private data class PendingDiscoveredSnapshot(
         val snapshot: CxCourseSnapshot,
         val baselineHadRow: Boolean,
+        val baselineSyncedAtMs: Long?,
+        val baselineChaptersJson: String?,
+        val baselineTitle: String?,
+        val baselineTeacher: String?,
         val persistedSyncedAtMs: Long,
         val persistedChaptersJson: String,
         val persistedTitle: String,

@@ -1,5 +1,6 @@
 package io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.ui.screen
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -18,6 +19,7 @@ import androidx.compose.material.icons.outlined.AutoStories
 import androidx.compose.material.icons.outlined.PlayArrow
 import androidx.compose.material.icons.outlined.Refresh
 import androidx.compose.material3.Button
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ElevatedCard
@@ -26,6 +28,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
@@ -46,8 +49,10 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import io.github.onprs.universitytoolbox.core.designsystem.component.ToolboxLinearProgressBar
 import io.github.onprs.universitytoolbox.core.designsystem.component.ToolboxStatusBadge
 import io.github.onprs.universitytoolbox.core.designsystem.theme.ToolboxSpacing
+import io.github.onprs.universitytoolbox.core.designsystem.theme.ToolboxTheme
 import io.github.onprs.universitytoolbox.core.ui.EmptyStateView
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.R
+import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxAttachment
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.engine.CxChapter
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.data.local.WorkSubmitMode
 import io.github.onprs.universitytoolbox.feature.chaoxingstudy.impl.domain.StudyPlanCoordinator
@@ -98,8 +103,12 @@ fun CourseDetailScreen(viewModel: CourseDetailViewModel, onPlanCreated: (String)
         },
         bottomBar = {
             CourseDetailBottomBar(
+                selectedChapterCount = state.selectedChapterCount,
                 pendingCount = state.pendingTaskCount,
-                enabled = state.pendingTaskCount > 0 && !state.isCreatingPlan && !state.isDiscovering,
+                enabled = state.selectedChapterCount > 0 &&
+                    state.pendingTaskCount > 0 &&
+                    !state.isCreatingPlan &&
+                    !state.isDiscovering,
                 onStart = { viewModel.createAndStartPlan(onPlanCreated) },
             )
         },
@@ -149,10 +158,21 @@ internal fun CourseDetailBody(
             verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
             modifier = Modifier.fillMaxSize(),
         ) {
+            if (state.totalTaskPointCount > 0) {
+                item(key = "course_progress") {
+                    CourseProgressSummaryCard(
+                        passedTaskPoints = state.passedTaskPointCount,
+                        totalTaskPoints = state.totalTaskPointCount,
+                        teacher = state.teacher,
+                    )
+                }
+            }
             item(key = "plan_options") {
                 PlanConfigCard(
                     enabledKinds = state.enabledKinds,
                     submitMode = state.workSubmitMode,
+                    canSelectPending = state.pendingSelectableChapterIds.isNotEmpty(),
+                    canClearSelection = state.selectedChapterIds.isNotEmpty(),
                     onToggleKind = onToggleKind,
                     onSubmitModeChange = onSubmitModeChange,
                     onSelectAll = onSelectAll,
@@ -166,6 +186,7 @@ internal fun CourseDetailBody(
                 ChapterItemCard(
                     chapter = chapter,
                     isSelected = chapter.chapterId in state.selectedChapterIds,
+                    enabledKinds = state.enabledKinds,
                     onToggle = { onToggleChapter(chapter.chapterId) },
                 )
             }
@@ -218,6 +239,8 @@ private fun CourseDetailEmptyState(state: CourseDetailUiState, onDiscover: () ->
 private fun PlanConfigCard(
     enabledKinds: Set<String>,
     submitMode: String,
+    canSelectPending: Boolean,
+    canClearSelection: Boolean,
     onToggleKind: (String) -> Unit,
     onSubmitModeChange: (String) -> Unit,
     onSelectAll: () -> Unit,
@@ -264,10 +287,10 @@ private fun PlanConfigCard(
                 )
             }
             Row(horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small)) {
-                TextButton(onClick = onSelectAll) {
+                TextButton(onClick = onSelectAll, enabled = canSelectPending) {
                     Text(text = stringResource(R.string.chaoxing_study_course_select_all))
                 }
-                TextButton(onClick = onClearSelection) {
+                TextButton(onClick = onClearSelection, enabled = canClearSelection) {
                     Text(text = stringResource(R.string.chaoxing_study_course_clear_selection))
                 }
             }
@@ -276,7 +299,55 @@ private fun PlanConfigCard(
 }
 
 @Composable
-private fun ChapterItemCard(chapter: CxChapter, isSelected: Boolean, onToggle: () -> Unit) {
+private fun CourseProgressSummaryCard(passedTaskPoints: Int, totalTaskPoints: Int, teacher: String) {
+    val passed = passedTaskPoints.coerceIn(0, totalTaskPoints)
+    val progress = passed.toFloat() / totalTaskPoints.toFloat()
+    val percent = ((passed * PERCENT_SCALE) / totalTaskPoints).coerceIn(0, PERCENT_SCALE)
+    val barColor = if (passed >= totalTaskPoints) {
+        ToolboxTheme.extendedColors.success
+    } else {
+        MaterialTheme.colorScheme.primary
+    }
+    ElevatedCard(modifier = Modifier.fillMaxWidth()) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(ToolboxSpacing.medium),
+            verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = stringResource(
+                        R.string.chaoxing_study_course_overall_progress,
+                        passed,
+                        totalTaskPoints,
+                        percent,
+                    ),
+                    style = MaterialTheme.typography.titleSmall,
+                    color = barColor,
+                    modifier = Modifier.weight(1f),
+                )
+                if (teacher.isNotBlank()) {
+                    Text(
+                        text = teacher,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+            ToolboxLinearProgressBar(progress = progress, color = barColor)
+        }
+    }
+}
+
+@Composable
+private fun ChapterItemCard(chapter: CxChapter, isSelected: Boolean, enabledKinds: Set<String>, onToggle: () -> Unit) {
     if (chapter.isGroup) {
         Text(
             text = "${chapter.number} ${chapter.title}".trim(),
@@ -288,52 +359,159 @@ private fun ChapterItemCard(chapter: CxChapter, isSelected: Boolean, onToggle: (
     }
     val points = chapter.attachments.filter { it.taskPointId.isNotBlank() }
     val passed = points.count { it.passed }
-    ElevatedCard(onClick = onToggle, enabled = !chapter.closed, modifier = Modifier.fillMaxWidth()) {
+    val allPassed = points.isNotEmpty() && passed >= points.size
+    val pendingPoints = points.filter { !it.passed && it.kind in enabledKinds }
+    val activeSelected = isSelected && !chapter.closed
+    val cardColors = if (activeSelected) {
+        CardDefaults.outlinedCardColors(
+            containerColor = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f),
+        )
+    } else {
+        CardDefaults.outlinedCardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow)
+    }
+    val cardBorder = if (activeSelected) {
+        BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+    } else {
+        CardDefaults.outlinedCardBorder(enabled = !chapter.closed)
+    }
+    OutlinedCard(
+        onClick = onToggle,
+        enabled = !chapter.closed,
+        colors = cardColors,
+        border = cardBorder,
+        modifier = Modifier.fillMaxWidth(),
+    ) {
         Row(
             modifier = Modifier.padding(ToolboxSpacing.mediumSmall),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
         ) {
-            Checkbox(checked = isSelected, onCheckedChange = { onToggle() }, enabled = !chapter.closed)
-            Column(modifier = Modifier.weight(1f)) {
-                Text(
-                    text = "${chapter.number} ${chapter.title}".trim(),
-                    style = MaterialTheme.typography.bodyMedium,
-                    maxLines = 2,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                if (points.isNotEmpty()) {
-                    Text(
-                        text = stringResource(R.string.chaoxing_study_course_chapter_summary, passed, points.size),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
-            if (chapter.closed) {
-                ToolboxStatusBadge(
-                    text = stringResource(R.string.chaoxing_study_hub_course_closed),
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant,
-                    contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
+            Checkbox(checked = activeSelected, onCheckedChange = { onToggle() }, enabled = !chapter.closed)
+            ChapterProgressBody(
+                chapter = chapter,
+                points = points,
+                passed = passed,
+                pendingPoints = pendingPoints,
+                modifier = Modifier.weight(1f),
+            )
+            ChapterTrailingBadge(
+                closed = chapter.closed,
+                allPassed = allPassed,
+                pendingCount = pendingPoints.size,
+                isSelected = activeSelected,
+            )
         }
     }
 }
 
 @Composable
-private fun CourseDetailBottomBar(pendingCount: Int, enabled: Boolean, onStart: () -> Unit) {
+private fun ChapterProgressBody(
+    chapter: CxChapter,
+    points: List<CxAttachment>,
+    passed: Int,
+    pendingPoints: List<CxAttachment>,
+    modifier: Modifier = Modifier,
+) {
+    Column(modifier = modifier, verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.extraSmall)) {
+        Text(
+            text = "${chapter.number} ${chapter.title}".trim(),
+            style = MaterialTheme.typography.bodyMedium,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        if (points.isNotEmpty()) {
+            val barColor = if (passed >= points.size) {
+                ToolboxTheme.extendedColors.success
+            } else {
+                MaterialTheme.colorScheme.primary
+            }
+            ToolboxLinearProgressBar(
+                progress = passed.toFloat() / points.size.toFloat(),
+                color = barColor,
+            )
+            val summaryBase = stringResource(R.string.chaoxing_study_course_chapter_summary, passed, points.size)
+            val kindSummary = formatPendingKindSummary(pendingPoints)
+            val summaryText = if (kindSummary.isNotBlank()) "$summaryBase · $kindSummary" else summaryBase
+            Text(
+                text = summaryText,
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ChapterTrailingBadge(closed: Boolean, allPassed: Boolean, pendingCount: Int, isSelected: Boolean) {
+    when {
+        closed -> ToolboxStatusBadge(
+            text = stringResource(R.string.chaoxing_study_hub_course_closed),
+            containerColor = MaterialTheme.colorScheme.surfaceVariant,
+            contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        pendingCount > 0 -> ToolboxStatusBadge(
+            text = stringResource(R.string.chaoxing_study_course_chapter_pending, pendingCount),
+            containerColor = if (isSelected) {
+                MaterialTheme.colorScheme.primary
+            } else {
+                MaterialTheme.colorScheme.secondaryContainer
+            },
+            contentColor = if (isSelected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSecondaryContainer
+            },
+        )
+
+        allPassed -> ToolboxStatusBadge(
+            text = stringResource(R.string.chaoxing_study_course_chapter_done),
+            containerColor = ToolboxTheme.extendedColors.successContainer,
+            contentColor = ToolboxTheme.extendedColors.onSuccessContainer,
+        )
+    }
+}
+
+@Composable
+private fun formatPendingKindSummary(pendingPoints: List<CxAttachment>): String {
+    if (pendingPoints.isEmpty()) return ""
+    val counts = LinkedHashMap<String, Int>()
+    for (att in pendingPoints) {
+        counts[att.kind] = (counts[att.kind] ?: 0) + 1
+    }
+    val parts = ArrayList<String>(counts.size)
+    for ((kind, count) in counts) {
+        parts.add("${stringResource(kindLabelRes(kind))}×$count")
+    }
+    return parts.joinToString(separator = " · ")
+}
+
+@Composable
+private fun CourseDetailBottomBar(
+    selectedChapterCount: Int,
+    pendingCount: Int,
+    enabled: Boolean,
+    onStart: () -> Unit,
+) {
     Surface(tonalElevation = ToolboxSpacing.extraSmall) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(ToolboxSpacing.medium),
-            horizontalArrangement = Arrangement.SpaceBetween,
+            horizontalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
             verticalAlignment = Alignment.CenterVertically,
         ) {
+            val statusText = if (selectedChapterCount > 0) {
+                stringResource(R.string.chaoxing_study_course_selected_pending, selectedChapterCount, pendingCount)
+            } else {
+                stringResource(R.string.chaoxing_study_course_selected_none)
+            }
             Text(
-                text = stringResource(R.string.chaoxing_study_course_selected_pending, pendingCount),
+                text = statusText,
                 style = MaterialTheme.typography.bodyMedium,
+                modifier = Modifier.weight(1f),
             )
             Button(onClick = onStart, enabled = enabled) {
                 Icon(Icons.Outlined.PlayArrow, contentDescription = null)
@@ -345,3 +523,5 @@ private fun CourseDetailBottomBar(pendingCount: Int, enabled: Boolean, onStart: 
         }
     }
 }
+
+private const val PERCENT_SCALE = 100
