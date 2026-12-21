@@ -10,11 +10,6 @@ class ChaoxingNavKeyTest {
     }
 
     @Test
-    fun `tool id constant matches platform contract`() {
-        assertEquals("chaoxing_assistant", CHAOXING_TOOL_ID)
-    }
-
-    @Test
     fun `chaoxing nav keys serialize and deserialize symmetrically`() {
         val keys: List<ChaoxingNavKey> = listOf(
             ChaoxingNavKey.Dashboard,

@@ -11,6 +11,7 @@ import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.test.runTest
 import okhttp3.OkHttp
 import okhttp3.OkHttpClient
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Assume.assumeTrue
@@ -85,26 +86,9 @@ class ChaoxingLiveProtocolVerificationTest {
         }
 
         // 对全量课程中收集到的每一种 (签到类型, 活动状态) 代表性样本执行只读 getPPTActiveInfo 与 getAttendInfo 验证
-        for ((bucket, sample) in representativeActivities) {
-            val detailRes = remoteDataSource.fetchActiveDetail(auth.accountId, sample.activeId)
-            assertTrue(
-                "代表性活动 $bucket (${sample.activeId}) getPPTActiveInfo 应成功，实际: $detailRes",
-                detailRes is AppResult.Success,
-            )
-            assertTrue((detailRes as AppResult.Success).data.activeId == sample.activeId)
+        verifyRepresentativeActivities(remoteDataSource, auth.accountId, representativeActivities)
 
-            val attendRes = remoteDataSource.fetchSignAttendRecord(auth.accountId, sample.activeId)
-            assertTrue(
-                "代表性活动 $bucket (${sample.activeId}) getAttendInfo 应成功，实际: $attendRes",
-                attendRes is AppResult.Success,
-            )
-            if (sample.activityStatus == ChaoxingActivityStatus.ENDED) {
-                assertTrue(
-                    "已结束签到活动 (${sample.activeId}) 应回填真实考勤状态",
-                    sample.userStatus != ChaoxingUserSignStatus.UNKNOWN,
-                )
-            }
-        }
+        verifyQrLoginReadOnly(authRemoteDataSource)
 
         // 只读验证云盘上传临时令牌获取与机构学校检索接口
         val panTokenRes = remoteDataSource.requestPanUploadToken(auth.accountId)
@@ -116,6 +100,55 @@ class ChaoxingLiveProtocolVerificationTest {
         assertTrue((schoolsRes as AppResult.Success).data.isNotEmpty())
 
         assertFalse(auth.accountId.isBlank())
+    }
+
+    private suspend fun verifyRepresentativeActivities(
+        remoteDataSource: ChaoxingRemoteDataSource,
+        accountId: String,
+        samples: Map<Pair<ChaoxingSignType, ChaoxingActivityStatus>, ChaoxingActivity>,
+    ) {
+        for ((bucket, sample) in samples) {
+            val detailRes = remoteDataSource.fetchActiveDetail(accountId, sample.activeId)
+            assertTrue(
+                "代表性活动 $bucket (${sample.activeId}) getPPTActiveInfo 应成功，实际: $detailRes",
+                detailRes is AppResult.Success,
+            )
+            assertEquals(sample.activeId, (detailRes as AppResult.Success).data.activeId)
+
+            val attendRes = remoteDataSource.fetchSignAttendRecord(accountId, sample.activeId)
+            assertTrue(
+                "代表性活动 $bucket (${sample.activeId}) getAttendInfo 应成功，实际: $attendRes",
+                attendRes is AppResult.Success,
+            )
+            val attendRecord = (attendRes as AppResult.Success).data
+            assertEquals(sample.activeId, attendRecord.activeId)
+            assertEquals(
+                "活动列表回填考勤状态应与 getAttendInfo 实测一致",
+                attendRecord.userStatus,
+                sample.userStatus,
+            )
+            if (sample.activityStatus == ChaoxingActivityStatus.ENDED) {
+                assertTrue(
+                    "已结束签到活动 (${sample.activeId}) 应回填真实考勤状态",
+                    sample.userStatus != ChaoxingUserSignStatus.UNKNOWN,
+                )
+            }
+        }
+    }
+
+    private suspend fun verifyQrLoginReadOnly(authRemoteDataSource: ChaoxingAuthRemoteDataSource) {
+        val qrSessionRes = authRemoteDataSource.createQrLoginSession("live_verify_qr")
+        assertTrue("只读扫码会话初始化应成功，实际: $qrSessionRes", qrSessionRes is AppResult.Success)
+        val qrSession = (qrSessionRes as AppResult.Success).data
+        val qrBytesRes = authRemoteDataSource.fetchQrImageBytes(qrSession.provisionalAccountId, qrSession.qrImageUrl)
+        assertTrue("二维码图像下载应成功，实际: $qrBytesRes", qrBytesRes is AppResult.Success)
+        assertTrue((qrBytesRes as AppResult.Success).data.isNotEmpty())
+        val qrPollRes = authRemoteDataSource.pollQrLoginStatus(
+            qrSession.provisionalAccountId,
+            qrSession.uuid,
+            qrSession.enc,
+        )
+        assertEquals(AppResult.Success(ChaoxingQrLoginStatus.Waiting), qrPollRes)
     }
 
     private fun createClients(): Triple<AccountCookieVault, ChaoxingAuthRemoteDataSource, ChaoxingRemoteDataSource> {

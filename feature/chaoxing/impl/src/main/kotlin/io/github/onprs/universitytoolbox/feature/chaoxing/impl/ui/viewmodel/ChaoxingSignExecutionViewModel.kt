@@ -31,9 +31,11 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.C
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.GeoPoint
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignExecutionRequest
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignExecutionResult
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.screen.SignPhotoDecodeResult
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.state.ChaoxingSignExecutionUiState
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.state.ImageBytesHolder
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.state.MapJumpCommand
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -41,6 +43,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 
 @HiltViewModel(assistedFactory = ChaoxingSignExecutionViewModel.Factory::class)
 @Suppress("TooManyFunctions", "LongParameterList", "LargeClass")
@@ -97,6 +100,7 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
     private var mapSearchJob: Job? = null
     private var reverseGeocodeJob: Job? = null
     private var qrWarmUpJob: Job? = null
+    private var photoLoadJob: Job? = null
     private var nextJumpSequence: Long = 0L
 
     val cachedDeviceLocationPoint: GeoPoint?
@@ -137,7 +141,7 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
     fun loadDetailAndAccounts() {
         viewModelScope.launch {
             mutableUiState.update { it.copy(isLoadingDetail = true, loadError = null) }
-            val accounts = accountDao.getAll().filter { it.isEnabled }
+            val accounts = accountDao.getAll().filter { it.isEnabled || it.accountId == route.accountId }
             val maxSub = licenseCoordinator.maxSubAccounts()
             val ownerUa = accounts.firstOrNull { it.accountId == route.accountId }?.let { acc ->
                 if (acc.clientUniqueId.isNotBlank() && acc.deviceModel.isNotBlank()) {
@@ -377,8 +381,41 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
         }
     }
 
-    fun notifyPhotoLoadFailed(message: String = "无法读取所选图片，请重新选择清晰有效的照片") {
-        mutableUiState.update { it.copy(inputHintMessage = message) }
+    fun notifyPhotoLoadFailed(message: String = "无法读取所选照片，请重新选择有效图片") {
+        mutableUiState.update { it.copy(isProcessingPhoto = false, inputHintMessage = message) }
+    }
+
+    internal fun loadPhoto(decoder: suspend () -> SignPhotoDecodeResult) {
+        photoLoadJob?.cancel()
+        photoLoadJob = viewModelScope.launch {
+            mutableUiState.update { it.copy(isProcessingPhoto = true, inputHintMessage = null) }
+            val decoded = runCatching {
+                withContext(Dispatchers.IO) { decoder() }
+            }.getOrElse {
+                SignPhotoDecodeResult.Failure("读取所选照片时发生异常，请重试或更换其他照片")
+            }
+            when (decoded) {
+                is SignPhotoDecodeResult.Success -> mutableUiState.update {
+                    it.copy(
+                        photo = ImageBytesHolder(decoded.bytes, "sign_photo.jpg"),
+                        isProcessingPhoto = false,
+                        inputHintMessage = null,
+                    )
+                }
+
+                is SignPhotoDecodeResult.Failure -> mutableUiState.update {
+                    it.copy(
+                        isProcessingPhoto = false,
+                        inputHintMessage = decoded.message,
+                    )
+                }
+            }
+        }
+    }
+
+    fun clearPhoto() {
+        photoLoadJob?.cancel()
+        mutableUiState.update { it.copy(photo = null, isProcessingPhoto = false) }
     }
 
     fun updateSignCode(code: String) {
@@ -611,8 +648,13 @@ class ChaoxingSignExecutionViewModel @AssistedInject constructor(
     }
 
     fun setPhoto(bytes: ByteArray, fileName: String) {
+        photoLoadJob?.cancel()
         mutableUiState.update {
-            it.copy(photo = ImageBytesHolder(bytes, fileName), inputHintMessage = null)
+            it.copy(
+                photo = ImageBytesHolder(bytes, fileName),
+                isProcessingPhoto = false,
+                inputHintMessage = null,
+            )
         }
     }
 

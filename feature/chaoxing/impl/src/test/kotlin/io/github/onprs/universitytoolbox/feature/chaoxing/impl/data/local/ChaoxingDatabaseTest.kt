@@ -10,6 +10,7 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.test.runTest
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -199,12 +200,56 @@ class ChaoxingDatabaseTest {
     }
 
     @Test
-    fun `migration 2 to 3 adds nullable environment snapshot column`() {
+    fun `room migrates full v1 database through v2 to v3 with strict schema verification`() = runTest {
         val context = ApplicationProvider.getApplicationContext<Context>()
-        val dbName = "migration_2_3_test.db"
+        val dbName = "migration_1_to_3_test.db"
         context.deleteDatabase(dbName)
-        val callback = object : SupportSQLiteOpenHelper.Callback(2) {
+        createV1DatabaseWithSeedData(context, dbName)
+
+        val migrated = Room.databaseBuilder(context, ChaoxingDatabase::class.java, dbName)
+            .addMigrations(ChaoxingDatabase.MIGRATION_1_2, ChaoxingDatabase.MIGRATION_2_3)
+            .allowMainThreadQueries()
+            .build()
+        try {
+            val account = migrated.accountDao().getById("cx_1")!!
+            assertEquals("100", account.fid)
+            assertNull(account.encryptedAccountInputCiphertext)
+            assertEquals("", account.deviceCode)
+            assertFalse(account.isUnifiedDeviceCode)
+
+            val records = migrated.signRecordDao().observeRecent().first()
+            assertEquals(1, records.size)
+            assertNull(records.single().environmentSnapshot)
+
+            migrated.preferenceDao().upsert(ChaoxingPreferenceEntity(key = "migrated_flag", value = "ok"))
+            assertEquals("ok", migrated.preferenceDao().getValue("migrated_flag"))
+        } finally {
+            migrated.close()
+            context.deleteDatabase(dbName)
+        }
+    }
+
+    private fun createV1DatabaseWithSeedData(context: Context, dbName: String) {
+        val callback = object : SupportSQLiteOpenHelper.Callback(1) {
             override fun onCreate(db: SupportSQLiteDatabase) {
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `chaoxing_accounts` (" +
+                        "`accountId` TEXT NOT NULL, `uid` TEXT NOT NULL, `fid` TEXT NOT NULL, " +
+                        "`maskedAccount` TEXT NOT NULL, `displayName` TEXT NOT NULL, `schoolName` TEXT NOT NULL, " +
+                        "`avatarUrl` TEXT NOT NULL, `encryptedPasswordCiphertext` TEXT, " +
+                        "`encryptedCookieVaultRef` TEXT NOT NULL, `isPrimary` INTEGER NOT NULL, " +
+                        "`isEnabled` INTEGER NOT NULL, `sessionStatus` TEXT NOT NULL, " +
+                        "`lastVerifiedAtMs` INTEGER NOT NULL, `createdAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`accountId`))",
+                )
+                db.execSQL(
+                    "CREATE TABLE IF NOT EXISTS `chaoxing_courses` (" +
+                        "`accountId` TEXT NOT NULL, `courseId` INTEGER NOT NULL, `clazzId` INTEGER NOT NULL, " +
+                        "`cpi` INTEGER NOT NULL, `name` TEXT NOT NULL, `className` TEXT NOT NULL, " +
+                        "`teacherName` TEXT NOT NULL, `coverUrl` TEXT NOT NULL, `studentCount` INTEGER NOT NULL, " +
+                        "`isArchived` INTEGER NOT NULL, `isPinned` INTEGER NOT NULL, `updatedAtMs` INTEGER NOT NULL, " +
+                        "PRIMARY KEY(`accountId`, `courseId`, `clazzId`))",
+                )
                 db.execSQL(
                     "CREATE TABLE IF NOT EXISTS `chaoxing_sign_records` (" +
                         "`id` INTEGER PRIMARY KEY AUTOINCREMENT NOT NULL, `accountId` TEXT NOT NULL, " +
@@ -212,6 +257,11 @@ class ChaoxingDatabaseTest {
                         "`clazzId` INTEGER NOT NULL, `activeId` INTEGER NOT NULL, `activityTitle` TEXT NOT NULL, " +
                         "`signType` TEXT NOT NULL, `outcome` TEXT NOT NULL, `message` TEXT NOT NULL, " +
                         "`timestampMs` INTEGER NOT NULL)",
+                )
+                db.execSQL("CREATE TABLE IF NOT EXISTS room_master_table (id INTEGER PRIMARY KEY,identity_hash TEXT)")
+                db.execSQL(
+                    "INSERT OR REPLACE INTO room_master_table (id,identity_hash) " +
+                        "VALUES(42, '7f1f2b4fec4d674075c65c1ac7706769')",
                 )
             }
 
@@ -223,20 +273,20 @@ class ChaoxingDatabaseTest {
                 .callback(callback)
                 .build(),
         )
-        val db = helper.writableDatabase
-        db.execSQL(
-            "INSERT INTO chaoxing_sign_records " +
-                "(accountId, maskedAccount, courseId, courseName, clazzId, activeId, activityTitle, " +
-                "signType, outcome, message, timestampMs) " +
-                "VALUES ('cx_1', '138****0000', 1, '课程', 2, 3, '签到', 'NORMAL', 'SUCCESS', '签到成功', 4)",
-        )
-        ChaoxingDatabase.MIGRATION_2_3.migrate(db)
-        db.query("SELECT environmentSnapshot FROM chaoxing_sign_records").use { cursor ->
-            assertTrue(cursor.moveToFirst())
-            assertTrue(cursor.isNull(0))
+        helper.use { openHelper ->
+            val db = openHelper.writableDatabase
+            db.execSQL(
+                "INSERT INTO chaoxing_accounts VALUES " +
+                    "('cx_1', '1', '100', '138****0000', '旧版用户', '示例高校', '', " +
+                    "'cipher', 'cx_1', 1, 1, 'ACTIVE', 1000, 1000)",
+            )
+            db.execSQL(
+                "INSERT INTO chaoxing_sign_records " +
+                    "(accountId, maskedAccount, courseId, courseName, clazzId, activeId, activityTitle, " +
+                    "signType, outcome, message, timestampMs) " +
+                    "VALUES ('cx_1', '138****0000', 1, '课程', 2, 3, '签到', 'NORMAL', 'SUCCESS', '签到成功', 4)",
+            )
         }
-        helper.close()
-        context.deleteDatabase(dbName)
     }
 
     private fun sampleAccount(accountId: String, isPrimary: Boolean, createdAt: Long): ChaoxingAccountEntity =

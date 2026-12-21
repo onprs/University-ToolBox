@@ -44,9 +44,12 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.ratelimit.
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.ratelimit.JitterStrategy
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.ratelimit.TokenBucketRateLimiter
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.NormalSignActionHandler
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.PhotoSignActionHandler
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.QrCodeSignActionHandler
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignExecutionResult
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignMissingField
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignStrategyDispatcher
+import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.screen.SignPhotoDecodeResult
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -178,7 +181,11 @@ class ChaoxingViewModelsTest {
         )
         val dispatcher = SignStrategyDispatcher(
             remoteDataSource = remote,
-            handlers = setOf(NormalSignActionHandler(remote), QrCodeSignActionHandler(remote)),
+            handlers = setOf(
+                NormalSignActionHandler(remote),
+                PhotoSignActionHandler(remote),
+                QrCodeSignActionHandler(remote),
+            ),
         )
         val limiter = ChaoxingRateLimitCoordinator(
             globalLimiter = TokenBucketRateLimiter(CAPACITY, CAPACITY, PERIOD_MS, TimeProvider { FIXED_NOW_MS }),
@@ -473,6 +480,62 @@ class ChaoxingViewModelsTest {
         assertEquals(7002L, loadedDetail.detail?.activeId)
     }
 
+    @Test
+    fun `photo normal sign loads image via viewModel executes upload and surfaces decode errors cleanly`() = runTest {
+        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 1)
+        database.accountDao().upsert(sampleAccount("cx_1", isPrimary = true))
+
+        val viewModel = ChaoxingSignExecutionViewModel(
+            route = ChaoxingNavKey.SignExecution("cx_1", 2001L, 1001L, 7004L, "计算机网络"),
+            accountDao = database.accountDao(),
+            presetLocationDao = database.presetLocationDao(),
+            remoteDataSource = remote,
+            signCoordinator = signCoordinator,
+            licenseCoordinator = licenseCoordinator,
+            barcodeScanner = dummyScanner,
+            locationService = FakeLocationService(),
+            timeProvider = TimeProvider { FIXED_NOW_MS },
+        )
+
+        val loaded = viewModel.uiState.first { it.detail != null }
+        assertTrue(loaded.detail!!.requiresPhoto)
+
+        // 1. 读图失败时展示明确原因且不置入照片
+        viewModel.loadPhoto { SignPhotoDecodeResult.Failure("无法打开所选照片，请检查相册权限或重新选择") }
+        val failedState = viewModel.uiState.first { !it.isProcessingPhoto && it.inputHintMessage != null }
+        assertEquals("无法打开所选照片，请检查相册权限或重新选择", failedState.inputHintMessage)
+        assertEquals(null, failedState.photo)
+
+        // 2. 读图成功后置入照片并成功完成带图片的普通签到
+        val validJpeg = byteArrayOf(
+            0xFF.toByte(),
+            0xD8.toByte(),
+            0xFF.toByte(),
+            0xE0.toByte(),
+            0x00,
+            0x02,
+            0xFF.toByte(),
+            0xD9.toByte(),
+        )
+        viewModel.loadPhoto { SignPhotoDecodeResult.Success(validJpeg, 800, 600) }
+        val photoReady = viewModel.uiState.first { !it.isProcessingPhoto && it.photo != null }
+        assertEquals(null, photoReady.inputHintMessage)
+
+        viewModel.executeSign(courseName = "计算机网络")
+        val signedState = viewModel.uiState.first { !it.isExecuting && it.batchSummary != null }
+        assertTrue(signedState.batchSummary?.reports?.single()?.result is SignExecutionResult.Success)
+
+        // 3. 清除照片后提交应准确提示缺少照片
+        viewModel.clearPhoto()
+        assertEquals(null, viewModel.uiState.value.photo)
+        viewModel.executeSign(courseName = "计算机网络")
+        val missingState = viewModel.uiState.first {
+            !it.isExecuting && it.batchSummary?.reports?.single()?.result is SignExecutionResult.RequiresExtraInput
+        }
+        val missing = missingState.batchSummary!!.reports.single().result as SignExecutionResult.RequiresExtraInput
+        assertEquals(SignMissingField.PHOTO_IMAGE, missing.missingField)
+    }
+
     private fun configureServer() {
         var nextUid = 9001L
         val uidByCredential = HashMap<String, Long>()
@@ -518,6 +581,10 @@ class ChaoxingViewModelsTest {
                     }
                 }
                 request.target.startsWith("/v2/apis/sign/getAttendInfo") -> mockAttendInfoResponse(request)
+                request.target.startsWith("/api/token/uservalid") ->
+                    MockResponse.Builder().code(HTTP_OK).body("""{"result":true,"_token":"vm_tok_1"}""").build()
+                request.target.startsWith("/upload") ->
+                    MockResponse.Builder().code(HTTP_OK).body("""{"result":true,"objectId":"vm_obj_1"}""").build()
                 request.target.startsWith("/newsign/preSign") ->
                     MockResponse.Builder().code(HTTP_OK).body("<div class='zhuangtai'>进行中</div>").build()
                 request.target.startsWith("/pptSign/stuSignajax") ->
@@ -582,6 +649,8 @@ class ChaoxingViewModelsTest {
             request.target.contains("7002") -> MockActiveSpec(7002, "位置签到", otherId = 4, openAddr = 1)
             request.target.contains("7003") ->
                 MockActiveSpec(7003, "动态二维码位置签到", otherId = 2, openAddr = 1, refreshEwm = 1, refreshSec = 8)
+            request.target.contains("7004") ->
+                MockActiveSpec(7004, "带图片的普通签到", otherId = 0, ifPhoto = 1)
             else -> MockActiveSpec(
                 7001,
                 "课堂二维码签到",
@@ -602,6 +671,7 @@ class ChaoxingViewModelsTest {
                     "activeType": 2,
                     "otherId": ${spec.otherId},
                     "status": 1,
+                    "ifphoto": ${spec.ifPhoto},
                     "ifopenAddress": ${spec.openAddr},
                     "ifrefreshewm": ${spec.refreshEwm},
                     "ewmRefreshTime": ${spec.refreshSec},
@@ -619,6 +689,7 @@ class ChaoxingViewModelsTest {
         val id: Int,
         val title: String,
         val otherId: Int,
+        val ifPhoto: Int = 0,
         val openAddr: Int = 0,
         val refreshEwm: Int = 0,
         val refreshSec: Int = 0,

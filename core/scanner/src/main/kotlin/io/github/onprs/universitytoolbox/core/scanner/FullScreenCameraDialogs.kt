@@ -2,6 +2,8 @@ package io.github.onprs.universitytoolbox.core.scanner
 
 import android.content.Context
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.ImageFormat
 import android.graphics.Matrix
 import android.util.Size
 import androidx.camera.core.CameraSelector
@@ -60,6 +62,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -315,6 +319,17 @@ fun FullScreenPhotoCaptureDialog(
             FullScreenCameraTopBar(
                 title = title,
                 onClose = onDismiss,
+                trailingAction = onPickFromGallery?.takeIf { perm.hasPermission }?.let { pickAction ->
+                    {
+                        IconButton(onClick = pickAction) {
+                            Icon(
+                                imageVector = Icons.Outlined.PhotoLibrary,
+                                contentDescription = stringResource(R.string.core_scanner_pick_gallery),
+                                tint = Color.White,
+                            )
+                        }
+                    }
+                },
                 modifier = Modifier.align(Alignment.TopCenter),
             )
         }
@@ -574,13 +589,16 @@ private fun PhotoSideControlButton(
 
 @Composable
 private fun ShutterCaptureButton(isCapturing: Boolean, onClick: () -> Unit) {
+    val shutterDescription = stringResource(R.string.core_scanner_capture_shutter)
     Surface(
         onClick = onClick,
         enabled = !isCapturing,
         shape = CircleShape,
         color = Color.Transparent,
         border = BorderStroke(4.dp, Color.White),
-        modifier = Modifier.size(72.dp),
+        modifier = Modifier
+            .size(72.dp)
+            .semantics { contentDescription = shutterDescription },
     ) {
         Box(contentAlignment = Alignment.Center) {
             if (isCapturing) {
@@ -601,7 +619,12 @@ private fun ShutterCaptureButton(isCapturing: Boolean, onClick: () -> Unit) {
 }
 
 @Composable
-private fun FullScreenCameraTopBar(title: String, onClose: () -> Unit, modifier: Modifier = Modifier) {
+private fun FullScreenCameraTopBar(
+    title: String,
+    onClose: () -> Unit,
+    modifier: Modifier = Modifier,
+    trailingAction: (@Composable () -> Unit)? = null,
+) {
     Row(
         modifier = modifier
             .fillMaxWidth()
@@ -623,11 +646,14 @@ private fun FullScreenCameraTopBar(title: String, onClose: () -> Unit, modifier:
             color = Color.White,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            modifier = Modifier
-                .weight(1f)
-                .padding(end = 48.dp),
+            modifier = Modifier.weight(1f),
             textAlign = TextAlign.Center,
         )
+        if (trailingAction != null) {
+            trailingAction()
+        } else {
+            Spacer(modifier = Modifier.size(48.dp))
+        }
     }
 }
 
@@ -719,7 +745,7 @@ private fun capturePhotoAsJpeg(
 }
 
 internal fun encodeImageProxyToJpeg(image: ImageProxy, mirrorHorizontally: Boolean, maxDimensionPx: Int): ByteArray? {
-    val rawBitmap = image.toBitmap()
+    val rawBitmap = decodeImageProxyBitmap(image, maxDimensionPx) ?: return null
     val rotation = image.imageInfo.rotationDegrees
     val longest = maxOf(rawBitmap.width, rawBitmap.height).coerceAtLeast(1)
     val scale = if (maxDimensionPx in 1 until longest) {
@@ -753,3 +779,40 @@ internal fun encodeImageProxyToJpeg(image: ImageProxy, mirrorHorizontally: Boole
     rawBitmap.recycle()
     return stream.toByteArray().takeIf { ok && it.isNotEmpty() }
 }
+
+private fun decodeImageProxyBitmap(image: ImageProxy, maxDimensionPx: Int): Bitmap? {
+    if (image.format == ImageFormat.JPEG && image.planes.isNotEmpty()) {
+        val decoded = decodeJpegPlaneSafely(image.planes[0].buffer, maxDimensionPx)
+        if (decoded != null) {
+            return decoded
+        }
+    }
+    return runCatching { image.toBitmap() }.getOrNull()
+}
+
+private fun decodeJpegPlaneSafely(buffer: java.nio.ByteBuffer, maxDimensionPx: Int): Bitmap? = runCatching {
+    val duplicate = buffer.duplicate()
+    duplicate.rewind()
+    val jpegBytes = ByteArray(duplicate.remaining())
+    duplicate.get(jpegBytes)
+    if (jpegBytes.isEmpty()) return null
+
+    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, bounds)
+    val width = bounds.outWidth
+    val height = bounds.outHeight
+    if (width <= 0 || height <= 0) return null
+
+    var sampleSize = 1
+    if (maxDimensionPx > 0) {
+        val largest = maxOf(width, height)
+        while (largest / (sampleSize * 2) >= maxDimensionPx) {
+            sampleSize *= 2
+        }
+    }
+    val decodeOptions = BitmapFactory.Options().apply {
+        inSampleSize = sampleSize
+        inPreferredConfig = Bitmap.Config.ARGB_8888
+    }
+    BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, decodeOptions)
+}.getOrNull()

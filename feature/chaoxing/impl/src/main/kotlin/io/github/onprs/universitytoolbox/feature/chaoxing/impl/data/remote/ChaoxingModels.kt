@@ -678,10 +678,10 @@ object ChaoxingDomainMapper {
     ): ChaoxingSignType = when {
         activeType == ChaoxingActivity.ACTIVE_TYPE_SIGN_OUT -> ChaoxingSignType.SIGN_OUT
         activeType != ChaoxingActivity.ACTIVE_TYPE_SIGN -> ChaoxingSignType.OTHER
-        ifPhoto -> ChaoxingSignType.PHOTO
         otherId == OTHER_QR -> ChaoxingSignType.QR_CODE
         otherId == OTHER_GESTURE -> ChaoxingSignType.GESTURE
         otherId == OTHER_CODE -> ChaoxingSignType.SIGN_CODE
+        ifPhoto -> ChaoxingSignType.PHOTO
         otherId == OTHER_LOCATION || ifOpenAddress -> ChaoxingSignType.LOCATION
         otherId == OTHER_NORMAL || otherId.isBlank() -> ChaoxingSignType.NORMAL
         else -> ChaoxingSignType.NORMAL

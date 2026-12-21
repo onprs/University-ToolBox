@@ -18,6 +18,7 @@ import io.github.onprs.universitytoolbox.core.common.result.AppResult
 import io.github.onprs.universitytoolbox.core.common.result.DomainError
 import io.github.onprs.universitytoolbox.core.network.RootHttpClient
 import java.util.Locale
+import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
 import kotlin.coroutines.resume
@@ -122,6 +123,12 @@ private data class NominatimSearchItemDto(
     val lat: String = "",
     val lon: String = "",
     val name: String? = null,
+    @SerialName("display_name")
+    val displayName: String = "",
+)
+
+@Serializable
+private data class NominatimReverseResponseDto(
     @SerialName("display_name")
     val displayName: String = "",
 )
@@ -440,7 +447,17 @@ class AndroidChaoxingLocationService @Inject constructor(
         if (local != null) {
             return local
         }
-        return reverseViaArcGis(wgsLat, wgsLng)
+        val arcGis = reverseViaArcGis(wgsLat, wgsLng)
+        if (arcGis != null && containsCjk(arcGis)) {
+            return arcGis
+        }
+        // ArcGIS 对国内部分街道坐标在 langCode=zh 下会回退返回英文地址，优先降级到 Nominatim 中文逆地理编码
+        val nominatim = reverseViaNominatim(wgsLat, wgsLng)
+        return when {
+            nominatim != null && containsCjk(nominatim) -> nominatim
+            arcGis != null -> arcGis
+            else -> nominatim
+        }
     }
 
     private fun reverseViaArcGis(wgsLat: Double, wgsLng: Double): String? = runCatching {
@@ -454,7 +471,10 @@ class AndroidChaoxingLocationService @Inject constructor(
             .header("User-Agent", GEOCODER_USER_AGENT)
             .get()
             .build()
-        httpClient.newCall(request).execute().use { response ->
+        val timedClient = httpClient.newBuilder()
+            .callTimeout(ONLINE_SOURCE_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+        timedClient.newCall(request).execute().use { response ->
             if (!response.isSuccessful) {
                 return@use null
             }
@@ -462,7 +482,31 @@ class AndroidChaoxingLocationService @Inject constructor(
             val raw = addr?.longLabel?.takeIf { it.isNotBlank() }
                 ?: addr?.matchAddr?.takeIf { it.isNotBlank() }
                 ?: addr?.placeName
-            raw?.replace(", 中国", "")?.replace("，中国", "")?.trim()
+            raw?.replace(ARCGIS_COUNTRY_SUFFIX_REGEX, "")?.trim()
+        }
+    }.getOrNull()?.takeIf { it.isNotBlank() }
+
+    private fun reverseViaNominatim(wgsLat: Double, wgsLng: Double): String? = runCatching {
+        val url = NOMINATIM_REVERSE_URL.toHttpUrl().newBuilder()
+            .addQueryParameter("format", "json")
+            .addQueryParameter("lat", wgsLat.toString())
+            .addQueryParameter("lon", wgsLng.toString())
+            .addQueryParameter("accept-language", "zh-CN")
+            .build()
+        val request = Request.Builder()
+            .url(url)
+            .header("User-Agent", GEOCODER_USER_AGENT)
+            .get()
+            .build()
+        val timedClient = httpClient.newBuilder()
+            .callTimeout(NOMINATIM_TIMEOUT_MS, TimeUnit.MILLISECONDS)
+            .build()
+        timedClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                return@use null
+            }
+            val dto = json.decodeFromString<NominatimReverseResponseDto>(response.body.string())
+            simplifyReverseDisplayName(dto.displayName)
         }
     }.getOrNull()?.takeIf { it.isNotBlank() }
 
@@ -544,6 +588,22 @@ class AndroidChaoxingLocationService @Inject constructor(
         return parts.take(MAX_ADDRESS_SEGMENTS).reversed().distinct().joinToString("")
     }
 
+    private fun simplifyReverseDisplayName(raw: String): String {
+        if (raw.isBlank()) return ""
+        val parts = raw.split(',', '，')
+            .map { it.trim() }
+            .filter { segment ->
+                segment.isNotEmpty() &&
+                    !segment.all { ch -> ch.isDigit() } &&
+                    segment != "中国" &&
+                    segment != "首都功能核心区"
+            }
+        if (parts.isEmpty()) return raw.trim()
+        return parts.reversed().distinct().take(MAX_REVERSE_ADDRESS_SEGMENTS).joinToString("")
+    }
+
+    private fun containsCjk(text: String): Boolean = text.any { ch -> ch in CJK_MIN..CJK_MAX }
+
     companion object {
         private const val LOCATION_FETCH_TIMEOUT_MS = 4_500L
         private const val ONLINE_SOURCE_TIMEOUT_MS = 4_000L
@@ -551,6 +611,9 @@ class AndroidChaoxingLocationService @Inject constructor(
         private const val SEARCH_LIMIT = 6
         private const val MAX_MERGED_RESULTS = 10
         private const val MAX_ADDRESS_SEGMENTS = 4
+        private const val MAX_REVERSE_ADDRESS_SEGMENTS = 6
+        private const val CJK_MIN = '\u4E00'
+        private const val CJK_MAX = '\u9FFF'
         private const val DEDUP_DISTANCE_METERS = 35.0
         private const val METERS_PER_KM = 1000.0
         private const val TOKEN_MATCH_WEIGHT = 30.0
@@ -559,6 +622,7 @@ class AndroidChaoxingLocationService @Inject constructor(
         private const val PROXIMITY_DECAY_KM = 15.0
 
         private val WHITESPACE_REGEX = Regex("\\s+")
+        private val ARCGIS_COUNTRY_SUFFIX_REGEX = Regex("""(?:[,，]\s*(?:中国|CHN)\s*)+$""", RegexOption.IGNORE_CASE)
 
         private const val ARCGIS_FIND_URL =
             "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/findAddressCandidates"
@@ -566,6 +630,7 @@ class AndroidChaoxingLocationService @Inject constructor(
             "https://geocode.arcgis.com/arcgis/rest/services/World/GeocodeServer/reverseGeocode"
         private const val PHOTON_SEARCH_URL = "https://photon.komoot.io/api/"
         private const val NOMINATIM_SEARCH_URL = "https://nominatim.openstreetmap.org/search"
+        private const val NOMINATIM_REVERSE_URL = "https://nominatim.openstreetmap.org/reverse"
         private const val GEOCODER_USER_AGENT = "UniversityToolbox/1.1"
     }
 }

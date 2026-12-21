@@ -98,7 +98,12 @@ class PhotoSignActionHandler @Inject constructor(private val remoteDataSource: C
         ChaoxingSignType.SIGN_OUT,
     )
 
-    override fun canHandle(detail: ChaoxingActiveDetail): Boolean = detail.requiresPhoto
+    override fun canHandle(detail: ChaoxingActiveDetail): Boolean = detail.requiresPhoto &&
+        (
+            detail.signType == ChaoxingSignType.PHOTO ||
+                detail.signType == ChaoxingSignType.NORMAL ||
+                detail.signType == ChaoxingSignType.SIGN_OUT
+            )
 
     override fun validateLocalInputs(
         detail: ChaoxingActiveDetail,
@@ -163,16 +168,24 @@ class PhotoSignActionHandler @Inject constructor(private val remoteDataSource: C
         if (photoBytes == null || photoBytes.isEmpty()) {
             return AppResult.Success(null)
         }
-        val token = when (val tokenRes = remoteDataSource.requestPanUploadToken(account.accountId)) {
+        val token = when (
+            val tokenRes = remoteDataSource.requestPanUploadToken(
+                accountId = account.accountId,
+                userAgent = account.clientUserAgent,
+            )
+        ) {
             is AppResult.Success -> tokenRes.data
             is AppResult.Failure -> return tokenRes
         }
+        val uniqueBytes = SignPhotoPayloadHelper.ensureUniqueJpegUploadBytes(photoBytes)
+        val uniqueFileName = SignPhotoPayloadHelper.buildUniquePhotoFileName(request.photoFileName)
         return remoteDataSource.uploadSignPhoto(
             accountId = account.accountId,
             uid = account.uid,
             token = token,
-            fileName = request.photoFileName.orEmpty().ifBlank { "sign_photo.jpg" },
-            imageBytes = photoBytes,
+            fileName = uniqueFileName,
+            imageBytes = uniqueBytes,
+            userAgent = account.clientUserAgent,
         )
     }
 }

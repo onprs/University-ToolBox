@@ -2,7 +2,6 @@ package io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.remote
 
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotEquals
-import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ChaoxingLoginCipherTest {
@@ -21,11 +20,16 @@ class ChaoxingLoginCipherTest {
     }
 
     @Test
-    fun `encrypt uses deterministic AES-128-CBC PKCS5Padding with official key and iv`() {
-        // 16 字节明文 "1234567890123456" 经 PKCS5Padding 填充后为 32 字节（44 位 Base64 字符）
-        val cipher = ChaoxingLoginCipher.encrypt("1234567890123456")
-        assertEquals(44, cipher.length)
-        assertTrue(cipher.endsWith("="))
-        assertEquals("1234567890123456", ChaoxingLoginCipher.decrypt(cipher))
+    fun `encrypt matches known AES-128-CBC PKCS5Padding vectors for official key and iv`() {
+        // 已知密文向量由 OpenSSL `enc -aes-128-cbc` 以官方密钥/IV `u2oh6Vu^HWe4_AES` 独立生成
+        assertEquals(
+            "aEaaHGf93Nn2PBUC+Jqzf99kOIIjB9AHNYelvE+etZ0=",
+            ChaoxingLoginCipher.encrypt("1234567890123456"),
+        )
+        assertEquals(
+            "yYcVatS+4J+JGnm88UM56A==",
+            ChaoxingLoginCipher.encrypt("13800138000"),
+        )
+        assertEquals("1234567890123456", ChaoxingLoginCipher.decrypt("aEaaHGf93Nn2PBUC+Jqzf99kOIIjB9AHNYelvE+etZ0="))
     }
 }

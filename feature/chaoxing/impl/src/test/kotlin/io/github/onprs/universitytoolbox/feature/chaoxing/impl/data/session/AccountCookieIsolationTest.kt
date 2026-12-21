@@ -1,10 +1,14 @@
 package io.github.onprs.universitytoolbox.feature.chaoxing.impl.data.session
 
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.CountDownLatch
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withContext
 import mockwebserver3.Dispatcher
 import mockwebserver3.MockResponse
 import mockwebserver3.MockWebServer
@@ -73,23 +77,35 @@ class AccountCookieIsolationTest {
         assertTrue(vault.hasRequiredSessionCookies("acct_alpha"))
         assertTrue(vault.hasRequiredSessionCookies("acct_beta"))
 
-        // 并发高频请求交替验证绝对零串号
-        coroutineScope {
-            val jobs = (1..CONCURRENT_ROUNDS).flatMap { round ->
-                listOf(
-                    async {
-                        executeGet(client, server.url("/alpha/course/$round").toString(), "acct_alpha")
-                    },
-                    async {
-                        executeGet(client, server.url("/beta/course/$round").toString(), "acct_beta")
-                    },
-                    async {
-                        executeGet(client, server.url("/public/unis/$round").toString(), accountId = null)
-                    },
-                )
+        // 在真实多线程 IO 线程池上使用起跑栅栏并发交替请求，验证多线程竞争下零串号
+        val workerThreads = ConcurrentHashMap.newKeySet<String>()
+        val startGate = CountDownLatch(1)
+        withContext(Dispatchers.IO) {
+            coroutineScope {
+                val jobs = (1..CONCURRENT_ROUNDS).flatMap { round ->
+                    listOf(
+                        async {
+                            startGate.await()
+                            workerThreads += Thread.currentThread().name
+                            executeGet(client, server.url("/alpha/course/$round").toString(), "acct_alpha")
+                        },
+                        async {
+                            startGate.await()
+                            workerThreads += Thread.currentThread().name
+                            executeGet(client, server.url("/beta/course/$round").toString(), "acct_beta")
+                        },
+                        async {
+                            startGate.await()
+                            workerThreads += Thread.currentThread().name
+                            executeGet(client, server.url("/public/unis/$round").toString(), accountId = null)
+                        },
+                    )
+                }
+                startGate.countDown()
+                jobs.awaitAll()
             }
-            jobs.awaitAll()
         }
+        assertTrue("应实际在多个工作线程上并发执行，实际线程: $workerThreads", workerThreads.size > 1)
 
         assertEquals(CONCURRENT_ROUNDS, alphaSeenCookies.size)
         assertEquals(CONCURRENT_ROUNDS, betaSeenCookies.size)

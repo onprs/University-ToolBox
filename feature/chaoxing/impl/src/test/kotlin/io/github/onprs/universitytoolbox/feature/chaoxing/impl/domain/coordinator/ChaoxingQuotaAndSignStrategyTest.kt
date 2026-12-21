@@ -94,6 +94,8 @@ class ChaoxingQuotaAndSignStrategyTest {
     private var currentCheckSignCodeBody: String = "{\"result\":1}"
     private var currentAttendInfoBody: String = "{\"result\":1,\"data\":{\"id\":null,\"activeId\":7001,\"status\":0}}"
     private var recordedPanUploadPuid: String? = null
+    private var failNextPanUploadWithAuthError: Boolean = false
+    private val recordedPanUploadBodies = CopyOnWriteArrayList<ByteArray>()
     private val jitterDelaysRecorded = CopyOnWriteArrayList<Long>()
     private val recordedRequests = CopyOnWriteArrayList<String>()
     private val recordedUserAgents = CopyOnWriteArrayList<Pair<String, String>>()
@@ -269,13 +271,16 @@ class ChaoxingQuotaAndSignStrategyTest {
         currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
         assertTrue(signDispatcher.dispatch(identity, baseReq).result is SignExecutionResult.Success)
 
-        // 拍照签退（activeType = 74, ifphoto = 1）缺图挂起 -> 传图后上传并提交成功
+        // 拍照签退（activeType = 74, ifphoto = 1）缺图在本地拦截（不请求 preSign/stuSignajax）-> 传图后上传并提交成功
         currentActiveInfoJson = activeInfoJson(activeType = 74, otherId = 0, ifPhoto = 1, needVcode = 0)
+        recordedRequests.clear()
         val missingPhoto = signDispatcher.dispatch(identity, baseReq).result
         assertEquals(
             SignExecutionResult.RequiresExtraInput(SignMissingField.PHOTO_IMAGE, "该签到需要上传现场照片"),
             missingPhoto,
         )
+        assertTrue(recordedRequests.none { it.startsWith("/newsign/preSign") })
+        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
         val photoRes = signDispatcher.dispatch(
             identity,
             baseReq.copy(photoBytes = byteArrayOf(1, 2, 3), photoFileName = "proof.jpg"),
@@ -474,50 +479,56 @@ class ChaoxingQuotaAndSignStrategyTest {
             maskedAccount = "159****0003",
             displayName = "移动端同学",
         )
+        val baseReq = SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L)
         currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
 
         currentPreSignHtml = """<h1 id="statuscontent">已过教师设置的截止时间<br/>下次早点哦</h1>"""
         recordedSignSubmissions.clear()
-        val expiredOutcome = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        )
+        val expiredOutcome = signDispatcher.dispatch(identity, baseReq)
         assertEquals(SignExecutionResult.Rejected("签到活动已结束"), expiredOutcome.result)
         assertTrue(expiredOutcome.environment?.preSignExpired == true)
         assertTrue(recordedSignSubmissions.isEmpty())
 
         currentPreSignHtml = "<div>校验失败，未查询到活动数据</div>"
-        val noPermOutcome = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        )
+        val noPermOutcome = signDispatcher.dispatch(identity, baseReq)
         assertTrue(noPermOutcome.result is SignExecutionResult.Rejected)
         assertTrue(noPermOutcome.environment?.preSignNoPermission == true)
         assertTrue(recordedSignSubmissions.isEmpty())
 
         currentPreSignHtml = "<script>var signstatus = 1;</script>"
-        val signedOutcome = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        )
+        val signedOutcome = signDispatcher.dispatch(identity, baseReq)
         assertTrue(signedOutcome.result is SignExecutionResult.AlreadySigned)
         assertEquals(1, signedOutcome.environment?.preSignAttendStatus)
         assertTrue(recordedSignSubmissions.isEmpty())
 
+        currentPreSignHtml = "<div class='zhuangtai'>您已签到</div>"
+        val explicitSignedOutcome = signDispatcher.dispatch(identity, baseReq)
+        assertTrue(explicitSignedOutcome.result is SignExecutionResult.AlreadySigned)
+        assertTrue(recordedSignSubmissions.isEmpty())
+
+        // 签退活动（activeType = 74）不得因“已签到，待签退”提前拦截
+        currentActiveInfoJson = activeInfoJson(
+            activeType = 74,
+            otherId = 0,
+            ifPhoto = 0,
+            needVcode = 0,
+            ifOpenAddress = 1,
+        )
+        currentPreSignHtml = "<div class='zhuangtai'>已签到，待签退</div>"
+        val signOutReq = baseReq.copy(latitude = 36.007, longitude = 120.128, address = "J7教学楼")
+        assertTrue(signDispatcher.dispatch(identity, signOutReq).result is SignExecutionResult.Success)
+        assertEquals(1, recordedSignSubmissions.size)
+
         // 真实未签普通签到页内联脚本包含“已过教师设置的截止时间”分支文案，必须放行并正常提交
+        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
         currentPreSignHtml = """
             <html><body>
                 <div class="zactives"><div class="zactives-btn" onclick="send()"><a>签到</a></div></div>
-                <script>
-                    if (res == "success2") { $("#wz").html("已过教师设置的截止时间"); }
-                </script>
+                <script>if (res == "success2") { ${'$'}("#wz").html("已过教师设置的截止时间"); }</script>
             </body></html>
         """.trimIndent()
         recordedSignSubmissions.clear()
-        val activeNormalOutcome = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        )
+        val activeNormalOutcome = signDispatcher.dispatch(identity, baseReq)
         assertTrue(activeNormalOutcome.result is SignExecutionResult.Success)
         assertFalse(activeNormalOutcome.environment?.preSignExpired == true)
         assertEquals(1, recordedSignSubmissions.size)
@@ -654,7 +665,7 @@ class ChaoxingQuotaAndSignStrategyTest {
     }
 
     @Test
-    fun `aborts submission when pre sign page fails to load`() = runTest {
+    fun `aborts submission when pre sign returns client or server error`() = runTest {
         val identity = SignAccountIdentity(
             accountId = "cx_9301",
             uid = "9301",
@@ -663,120 +674,17 @@ class ChaoxingQuotaAndSignStrategyTest {
             displayName = "同学丁",
         )
         currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
-        preSignHttpStatus = HTTP_SERVER_ERROR
-        recordedRequests.clear()
-
-        val result = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        ).result
-
-        assertTrue(result is SignExecutionResult.Failed)
-        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
-    }
-
-    @Test
-    fun `validates local inputs before requesting pre sign`() = runTest {
-        val identity = SignAccountIdentity(
-            accountId = "cx_9401",
-            uid = "9401",
-            fid = "100",
-            maskedAccount = "138****9401",
-            displayName = "同学戊",
-        )
-        currentActiveInfoJson = activeInfoJson(activeType = 74, otherId = 0, ifPhoto = 1, needVcode = 0)
-        recordedRequests.clear()
-
-        val result = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        ).result
-
-        assertEquals(
-            SignExecutionResult.RequiresExtraInput(SignMissingField.PHOTO_IMAGE, "该签到需要上传现场照片"),
-            result,
-        )
-        assertTrue(recordedRequests.none { it.startsWith("/newsign/preSign") })
-        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
-    }
-
-    @Test
-    fun `aborts submission when pre sign returns client error`() = runTest {
-        val identity = SignAccountIdentity(
-            accountId = "cx_9501",
-            uid = "9501",
-            fid = "100",
-            maskedAccount = "138****9501",
-            displayName = "同学己",
-        )
-        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
-        preSignHttpStatus = HTTP_CLIENT_ERROR
-        recordedRequests.clear()
-
-        val result = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        ).result
-
-        assertTrue(result is SignExecutionResult.Failed)
-        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
-    }
-
-    @Test
-    fun `does not treat already signed hint as terminal for sign out`() = runTest {
-        val identity = SignAccountIdentity(
-            accountId = "cx_9601",
-            uid = "9601",
-            fid = "100",
-            maskedAccount = "138****9601",
-            displayName = "同学庚",
-        )
-        currentActiveInfoJson = activeInfoJson(
-            activeType = 74,
-            otherId = 0,
-            ifPhoto = 0,
-            needVcode = 0,
-            ifOpenAddress = 1,
-        )
-        currentPreSignHtml = "<div class='zhuangtai'>已签到，待签退</div>"
-        recordedRequests.clear()
-
-        val result = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(
-                courseId = 2001L,
-                clazzId = 1001L,
-                activeId = 7001L,
-                latitude = 36.007,
-                longitude = 120.128,
-                address = "J7教学楼",
-            ),
-        ).result
-
-        assertTrue(result is SignExecutionResult.Success)
-        assertTrue(recordedRequests.any { it.startsWith("/pptSign/stuSignajax") })
-    }
-
-    @Test
-    fun `treats explicit already signed hint as terminal for regular sign`() = runTest {
-        val identity = SignAccountIdentity(
-            accountId = "cx_9701",
-            uid = "9701",
-            fid = "100",
-            maskedAccount = "138****9701",
-            displayName = "同学辛",
-        )
-        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0)
-        currentPreSignHtml = "<div class='zhuangtai'>您已签到</div>"
-        recordedRequests.clear()
-
-        val result = signDispatcher.dispatch(
-            identity,
-            SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
-        ).result
-
-        assertTrue(result is SignExecutionResult.AlreadySigned)
-        assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
+        for (status in listOf(HTTP_CLIENT_ERROR, HTTP_SERVER_ERROR)) {
+            preSignHttpStatus = status
+            recordedRequests.clear()
+            val result = signDispatcher.dispatch(
+                identity,
+                SignExecutionRequest(courseId = 2001L, clazzId = 1001L, activeId = 7001L),
+            ).result
+            assertTrue("HTTP $status 预加载失败应中止提交，实际: $result", result is SignExecutionResult.Failed)
+            assertTrue(recordedRequests.none { it.startsWith("/pptSign/stuSignajax") })
+        }
+        preSignHttpStatus = HTTP_OK
     }
 
     @Test
@@ -785,8 +693,9 @@ class ChaoxingQuotaAndSignStrategyTest {
         database.accountDao().upsert(sampleDbAccount("cx_1", isPrimary = true))
         database.accountDao().upsert(sampleDbAccount("cx_2", isPrimary = false))
         currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0, clazzId = 2002L)
-        recordedRequests.clear()
 
+        // 1. 同时选择非发起账号与发起账号：仅发起账号 cx_1 复用 1111，cx_2 独立拉取 2002
+        recordedRequests.clear()
         batchCoordinator.executeForAccounts(
             targetAccountIds = listOf("cx_2", "cx_1"),
             courseName = "软件工程",
@@ -795,21 +704,13 @@ class ChaoxingQuotaAndSignStrategyTest {
             prefetchedDetail = prefetchedActiveDetail(clazzId = 1111L),
             prefetchedDetailAccountId = "cx_1",
         )
+        val mixedPreSigns = recordedRequests.filter { it.startsWith("/newsign/preSign") }
+        assertEquals(2, mixedPreSigns.size)
+        assertTrue(mixedPreSigns[0].contains("classId=2002"))
+        assertTrue(mixedPreSigns[1].contains("classId=1111"))
 
-        val preSignRequests = recordedRequests.filter { it.startsWith("/newsign/preSign") }
-        assertEquals(2, preSignRequests.size)
-        assertTrue(preSignRequests[0].contains("classId=2002"))
-        assertTrue(preSignRequests[1].contains("classId=1111"))
-    }
-
-    @Test
-    fun `does not reuse prefetch when originating account is not selected`() = runTest {
-        licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
-        database.accountDao().upsert(sampleDbAccount("cx_1", isPrimary = true))
-        database.accountDao().upsert(sampleDbAccount("cx_2", isPrimary = false))
-        currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 0, needVcode = 0, clazzId = 2002L)
+        // 2. 未勾选发起账号时，绝不把发起账号的预取详情套用到其他账号
         recordedRequests.clear()
-
         batchCoordinator.executeForAccounts(
             targetAccountIds = listOf("cx_2"),
             courseName = "软件工程",
@@ -818,10 +719,9 @@ class ChaoxingQuotaAndSignStrategyTest {
             prefetchedDetail = prefetchedActiveDetail(clazzId = 1111L),
             prefetchedDetailAccountId = "cx_1",
         )
-
-        val preSignRequests = recordedRequests.filter { it.startsWith("/newsign/preSign") }
-        assertEquals(1, preSignRequests.size)
-        assertTrue(preSignRequests[0].contains("classId=2002"))
+        val subOnlyPreSigns = recordedRequests.filter { it.startsWith("/newsign/preSign") }
+        assertEquals(1, subOnlyPreSigns.size)
+        assertTrue(subOnlyPreSigns[0].contains("classId=2002"))
     }
 
     @Test
@@ -1124,6 +1024,82 @@ class ChaoxingQuotaAndSignStrategyTest {
         currentAttendInfoBody = """{"result":1,"data":{"id":null,"activeId":7001,"status":0}}"""
     }
 
+    @Test
+    fun `photo sign injects unique jpeg payload per account carries client ua and repairs pan auth failure`() =
+        runTest {
+            licenseEngine.setUnlocked(LicenseTier.STANDARD, maxSubAccounts = 2)
+            val boundA = accountManager.bindWithPassword("13800001001", "pwd_a") as AccountBindResult.Bound
+            val boundB = accountManager.bindWithPassword("13800001002", "pwd_b") as AccountBindResult.Bound
+            val coordinatorWithBridge = MultiAccountSignCoordinator(
+                accountDao = database.accountDao(),
+                signRecordDao = database.signRecordDao(),
+                strategyDispatcher = signDispatcher,
+                rateLimitCoordinator = ChaoxingRateLimitCoordinator(
+                    globalLimiter = TokenBucketRateLimiter(
+                        capacity = RATE_LIMIT_CAPACITY,
+                        refillTokens = RATE_LIMIT_CAPACITY,
+                        refillPeriodMs = RATE_LIMIT_PERIOD_MS,
+                        timeProvider = TimeProvider { FIXED_NOW_MS },
+                    ),
+                    jitterStrategy = JitterStrategy { _, _ -> 0L },
+                    delayFn = {},
+                ),
+                licenseCoordinator = licenseCoordinatorWithEngine(licenseEngine),
+                timeProvider = TimeProvider { FIXED_NOW_MS },
+                sessionBridge = accountManager,
+            )
+
+            currentActiveInfoJson = activeInfoJson(otherId = 0, ifPhoto = 1, needVcode = 0)
+            recordedPanUploadBodies.clear()
+            recordedUserAgents.clear()
+            recordedSignSubmissions.clear()
+            failNextPanUploadWithAuthError = true
+
+            val sampleJpeg = byteArrayOf(
+                0xFF.toByte(),
+                0xD8.toByte(),
+                0xFF.toByte(),
+                0xE0.toByte(),
+                0x00,
+                0x04,
+                0x4A,
+                0x46,
+                0xFF.toByte(),
+                0xD9.toByte(),
+            )
+
+            val summary = coordinatorWithBridge.executeForAccounts(
+                targetAccountIds = listOf(boundA.account.accountId, boundB.account.accountId),
+                courseName = "计算机网络",
+                activityTitle = "普通拍照签到",
+                request = SignExecutionRequest(
+                    courseId = 2001L,
+                    clazzId = 1001L,
+                    activeId = 7001L,
+                    photoBytes = sampleJpeg,
+                    photoFileName = "sign_photo.jpg",
+                ),
+            )
+
+            assertEquals(2, summary.reports.size)
+            assertTrue(
+                "首个账号云盘 token 失效自动重登重试后两个账号均应成功，实际: ${summary.reports}",
+                summary.reports.all { it.result is SignExecutionResult.Success },
+            )
+            // 首次失败 + 重试成功 + 第二个账号成功 = 3 次上传请求，且每次上传的 multipart 字节互不相同（独立 JPEG 哈希）
+            assertEquals(3, recordedPanUploadBodies.size)
+            assertFalse(recordedPanUploadBodies[1].contentEquals(recordedPanUploadBodies[2]))
+            val tokenUas = recordedUserAgents.filter { it.first.startsWith("/api/token/uservalid") }.map { it.second }
+            val uploadUas = recordedUserAgents.filter { it.first.startsWith("/upload") }.map { it.second }
+            assertTrue(tokenUas.all { it.contains("ChaoXingStudy") })
+            assertTrue(uploadUas.all { it.contains("ChaoXingStudy") })
+            assertEquals(2, recordedSignSubmissions.size)
+            assertTrue(recordedSignSubmissions.all { it.formParams["objectId"] == "obj_photo_99" })
+        }
+
+    private fun licenseCoordinatorWithEngine(engine: FakeLicenseEngine): LicenseCoordinator =
+        LicenseCoordinator(engine, TimeProvider { FIXED_NOW_MS })
+
     private fun configureMockDispatcher() {
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
@@ -1159,13 +1135,25 @@ class ChaoxingQuotaAndSignStrategyTest {
                         MockResponse.Builder().code(HTTP_OK).body("{\"result\":true,\"_token\":\"tok_123\"}").build()
 
                     path.startsWith("/upload") -> {
-                        val body = request.body?.utf8().orEmpty()
+                        val rawBytes = request.body?.toByteArray() ?: ByteArray(0)
+                        recordedPanUploadBodies += rawBytes
+                        val body = rawBytes.toString(StandardCharsets.UTF_8)
                         recordedPanUploadPuid = Regex("name=\"puid\"\\r?\\n\\r?\\n([^\\r\\n]+)")
                             .find(body)?.groupValues?.getOrNull(1)
-                        MockResponse.Builder()
-                            .code(HTTP_OK)
-                            .body("{\"result\":true,\"objectId\":\"obj_photo_99\"}")
-                            .build()
+                        if (failNextPanUploadWithAuthError) {
+                            failNextPanUploadWithAuthError = false
+                            val authErrBody =
+                                "{\"result\":false,\"code\":-10,\"newCode\":200013,\"msg\":\"错误的_token值：tok_123\"}"
+                            MockResponse.Builder()
+                                .code(HTTP_OK)
+                                .body(authErrBody)
+                                .build()
+                        } else {
+                            MockResponse.Builder()
+                                .code(HTTP_OK)
+                                .body("{\"result\":true,\"objectId\":\"obj_photo_99\"}")
+                                .build()
+                        }
                     }
 
                     path.startsWith("/pptSign/stuSignajax") -> {

@@ -7,7 +7,6 @@ import android.content.ContextWrapper
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -23,7 +22,6 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
@@ -74,7 +72,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -82,6 +79,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusDirection
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.res.stringResource
@@ -117,96 +115,11 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location.G
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignExecutionResult
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.state.ChaoxingSignExecutionUiState
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.viewmodel.ChaoxingSignExecutionViewModel
-import java.io.ByteArrayOutputStream
 import kotlin.math.abs
-import kotlin.math.roundToInt
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 
 private const val MAX_LATITUDE_ABS = 90.0
 private const val MAX_LONGITUDE_ABS = 180.0
-
-/**
- * 拍照签到图片流式降采样与压缩处理器：
- * - 通过 `inJustDecodeBounds` + `inSampleSize` 杜绝超高像素原图解码引发的 OOM；
- * - 将上传图片限制在合理边长并转为标准 JPEG，兼顾课堂照片清晰度与上传稳定性。
- */
-internal object SignPhotoImageProcessor {
-    const val MAX_UPLOAD_DIMENSION_PX = 1920
-    const val MAX_PREVIEW_DIMENSION_PX = 360
-    private const val JPEG_COMPRESS_QUALITY = 85
-    private const val SAMPLE_SCALE_STEP = 2
-
-    fun computeInSampleSize(srcWidth: Int, srcHeight: Int, maxDimensionPx: Int): Int {
-        if (srcWidth <= 0 || srcHeight <= 0 || maxDimensionPx <= 0) {
-            return 1
-        }
-        val largestSide = maxOf(srcWidth, srcHeight)
-        var sampleSize = 1
-        while (largestSide / (sampleSize * SAMPLE_SCALE_STEP) >= maxDimensionPx) {
-            sampleSize *= SAMPLE_SCALE_STEP
-        }
-        return sampleSize
-    }
-
-    fun decodeAndCompressFromUri(
-        context: Context,
-        uri: Uri,
-        maxDimensionPx: Int = MAX_UPLOAD_DIMENSION_PX,
-    ): ByteArray? = runCatching {
-        val boundsOptions = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, boundsOptions)
-        } ?: return null
-
-        val rawWidth = boundsOptions.outWidth
-        val rawHeight = boundsOptions.outHeight
-        if (rawWidth <= 0 || rawHeight <= 0) {
-            return null
-        }
-
-        val decodeOptions = BitmapFactory.Options().apply {
-            inSampleSize = computeInSampleSize(rawWidth, rawHeight, maxDimensionPx)
-            inPreferredConfig = Bitmap.Config.ARGB_8888
-        }
-        val sampled = context.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOptions)
-        } ?: return null
-
-        val scaled = scaleDownIfNeeded(sampled, maxDimensionPx)
-        val output = ByteArrayOutputStream()
-        val compressedOk = scaled.compress(Bitmap.CompressFormat.JPEG, JPEG_COMPRESS_QUALITY, output)
-        if (scaled !== sampled) {
-            scaled.recycle()
-        }
-        sampled.recycle()
-        output.toByteArray().takeIf { compressedOk && it.isNotEmpty() }
-    }.getOrNull()
-
-    fun decodePreviewBitmap(bytes: ByteArray, maxDimensionPx: Int = MAX_PREVIEW_DIMENSION_PX): Bitmap? = runCatching {
-        if (bytes.isEmpty()) return null
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
-
-        val decodeOptions = BitmapFactory.Options().apply {
-            inSampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDimensionPx)
-        }
-        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
-    }.getOrNull()
-
-    private fun scaleDownIfNeeded(source: Bitmap, maxDimensionPx: Int): Bitmap {
-        val longest = maxOf(source.width, source.height)
-        if (longest <= maxDimensionPx || maxDimensionPx <= 0) {
-            return source
-        }
-        val ratio = maxDimensionPx.toFloat() / longest.toFloat()
-        val targetWidth = (source.width * ratio).roundToInt().coerceAtLeast(1)
-        val targetHeight = (source.height * ratio).roundToInt().coerceAtLeast(1)
-        return Bitmap.createScaledBitmap(source, targetWidth, targetHeight, true)
-    }
-}
+private const val BYTES_PER_KIB = 1024
 
 internal fun validateCoordinateFieldError(rawInput: String, maxAbs: Double, axisLabel: String): String? {
     val trimmed = rawInput.trim()
@@ -887,27 +800,33 @@ private fun QrSignInputSection(
 
 @Composable
 private fun PhotoSignInputSection(state: ChaoxingSignExecutionUiState, viewModel: ChaoxingSignExecutionViewModel) {
-    val context = LocalContext.current
+    val appContext = LocalContext.current.applicationContext
     val focusManager = LocalFocusManager.current
-    val scope = rememberCoroutineScope()
-    var isProcessingPhoto by remember { mutableStateOf(false) }
     var isLiveCameraOpen by rememberSaveable { mutableStateOf(false) }
 
+    val onPhotoUriSelected: (Uri?) -> Unit = { uri ->
+        if (uri != null) {
+            viewModel.loadPhoto {
+                SignPhotoImageProcessor.decodeAndCompressDetailed(appContext, uri)
+            }
+        }
+    }
     val photoPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.PickVisualMedia(),
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                isProcessingPhoto = true
-                val compressed = withContext(Dispatchers.IO) {
-                    SignPhotoImageProcessor.decodeAndCompressFromUri(context, uri)
-                }
-                isProcessingPhoto = false
-                if (compressed != null) {
-                    viewModel.setPhoto(bytes = compressed, fileName = "sign_photo.jpg")
-                } else {
-                    viewModel.notifyPhotoLoadFailed()
-                }
+        onResult = onPhotoUriSelected,
+    )
+    val fallbackPhotoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent(),
+        onResult = onPhotoUriSelected,
+    )
+    val launchGalleryPicker: () -> Unit = {
+        runCatching {
+            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+        }.onFailure {
+            runCatching {
+                fallbackPhotoPicker.launch("image/*")
+            }.onFailure {
+                viewModel.notifyPhotoLoadFailed("未找到可用的系统相册或文件选择器，请改用现场拍照")
             }
         }
     }
@@ -922,11 +841,11 @@ private fun PhotoSignInputSection(state: ChaoxingSignExecutionUiState, viewModel
             },
             onPickFromGallery = {
                 isLiveCameraOpen = false
-                photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                launchGalleryPicker()
             },
             onCaptureError = {
                 isLiveCameraOpen = false
-                viewModel.notifyPhotoLoadFailed()
+                viewModel.notifyPhotoLoadFailed("现场拍照失败，请重试或改用相册选图")
             },
             onDismiss = { isLiveCameraOpen = false },
         )
@@ -937,31 +856,47 @@ private fun PhotoSignInputSection(state: ChaoxingSignExecutionUiState, viewModel
     }
     PhotoSignCardBody(
         bitmap = bitmap,
-        isProcessingPhoto = isProcessingPhoto,
+        photoByteSize = state.photo?.bytes?.size,
+        isProcessingPhoto = state.isProcessingPhoto,
         onTakeLivePhoto = {
             focusManager.clearFocus()
             isLiveCameraOpen = true
         },
         onPickFromGallery = {
             focusManager.clearFocus()
-            photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            launchGalleryPicker()
         },
+        onClearPhoto = viewModel::clearPhoto,
     )
 }
 
 @Composable
 private fun PhotoSignCardBody(
     bitmap: Bitmap?,
+    photoByteSize: Int?,
     isProcessingPhoto: Boolean,
     onTakeLivePhoto: () -> Unit,
     onPickFromGallery: () -> Unit,
+    onClearPhoto: () -> Unit,
 ) {
     OutlinedCard(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier.padding(ToolboxSpacing.medium),
             verticalArrangement = Arrangement.spacedBy(ToolboxSpacing.small),
         ) {
-            Text(text = "现场照片上传", style = MaterialTheme.typography.titleSmall)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(text = "现场照片上传", style = MaterialTheme.typography.titleSmall)
+                if (photoByteSize != null && photoByteSize > 0 && !isProcessingPhoto) {
+                    val sizeKb = ((photoByteSize + BYTES_PER_KIB - 1) / BYTES_PER_KIB).coerceAtLeast(1)
+                    TextButton(onClick = onClearPhoto) {
+                        Text(text = "移除（$sizeKb KB）")
+                    }
+                }
+            }
             if (isProcessingPhoto) {
                 ToolboxLinearProgressBar()
             }
@@ -969,6 +904,7 @@ private fun PhotoSignCardBody(
                 Image(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = "待上传照片",
+                    contentScale = ContentScale.Crop,
                     modifier = Modifier
                         .size(120.dp)
                         .clip(RoundedCornerShape(ToolboxRadius.chip)),

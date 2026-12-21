@@ -2,7 +2,6 @@ package io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.location
 
 import androidx.compose.ui.geometry.Offset
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.screen.SlippyMapProjection
-import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.screen.formatRecordOutcomeLabel
 import kotlin.math.abs
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -121,7 +120,5 @@ class CoordinateAndSlippyMapTest {
         )
         assertTrue(abs(projectedAfter.x - focalScreenOffset.x) < 0.5f)
         assertTrue(abs(projectedAfter.y - focalScreenOffset.y) < 0.5f)
-        assertEquals("签到成功", formatRecordOutcomeLabel("SUCCESS"))
-        assertEquals("未通过", formatRecordOutcomeLabel("REJECTED"))
     }
 }

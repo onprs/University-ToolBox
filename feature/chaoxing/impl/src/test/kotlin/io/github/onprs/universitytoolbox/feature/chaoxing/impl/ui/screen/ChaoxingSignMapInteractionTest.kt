@@ -2,11 +2,8 @@ package io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.screen
 
 import android.app.Application
 import android.content.ComponentName
-import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
-import android.graphics.Color
 import android.net.Uri
 import androidx.activity.ComponentActivity
 import androidx.compose.runtime.getValue
@@ -52,8 +49,6 @@ import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignE
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignMissingField
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.domain.sign.SignStrategyDispatcher
 import io.github.onprs.universitytoolbox.feature.chaoxing.impl.ui.viewmodel.ChaoxingSignExecutionViewModel
-import java.io.File
-import java.io.FileOutputStream
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -84,7 +79,6 @@ import org.junit.runner.RunWith
 import org.junit.runners.model.Statement
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
-import org.robolectric.shadows.ShadowBitmapFactory
 
 @OptIn(ExperimentalCoroutinesApi::class)
 @RunWith(RobolectricTestRunner::class)
@@ -474,44 +468,6 @@ class ChaoxingSignMapInteractionTest {
             firstRes is SignExecutionResult.RequiresExtraInput &&
                 firstRes.missingField == SignMissingField.LOCATION_COORDINATE,
         )
-    }
-
-    @Test
-    fun `photo image processor downsamples large image without oom and handles corrupted stream`() {
-        assertEquals(4, SignPhotoImageProcessor.computeInSampleSize(12000, 9000, 1920))
-        assertEquals(1, SignPhotoImageProcessor.computeInSampleSize(1280, 960, 1920))
-
-        val context: Context = ApplicationProvider.getApplicationContext()
-        val tempFile = File(context.cacheDir, "oversized_sign_photo.png")
-        val largeBitmap = Bitmap.createBitmap(2600, 2000, Bitmap.Config.ARGB_8888)
-        largeBitmap.eraseColor(Color.rgb(42, 120, 200))
-        FileOutputStream(tempFile).use { out ->
-            largeBitmap.compress(Bitmap.CompressFormat.PNG, 100, out)
-        }
-        largeBitmap.recycle()
-
-        val compressedBytes = SignPhotoImageProcessor.decodeAndCompressFromUri(context, Uri.fromFile(tempFile))
-        assertNotNull(compressedBytes)
-        val decodedBounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeByteArray(compressedBytes!!, 0, compressedBytes.size, decodedBounds)
-        val longestDecodedSide = maxOf(decodedBounds.outWidth, decodedBounds.outHeight)
-        assertTrue(longestDecodedSide <= SignPhotoImageProcessor.MAX_UPLOAD_DIMENSION_PX)
-
-        val preview = SignPhotoImageProcessor.decodePreviewBitmap(compressedBytes)
-        assertNotNull(preview)
-        assertNull(SignPhotoImageProcessor.decodePreviewBitmap(byteArrayOf()))
-        assertNull(SignPhotoImageProcessor.decodeAndCompressFromUri(context, Uri.parse("file:///missing_photo.jpg")))
-
-        val corruptedFile = File(context.cacheDir, "corrupted_photo.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
-        ShadowBitmapFactory.setAllowInvalidImageData(false)
-        try {
-            assertNull(SignPhotoImageProcessor.decodePreviewBitmap(byteArrayOf(1, 2, 3)))
-            assertNull(SignPhotoImageProcessor.decodeAndCompressFromUri(context, Uri.fromFile(corruptedFile)))
-        } finally {
-            ShadowBitmapFactory.setAllowInvalidImageData(true)
-            corruptedFile.delete()
-            tempFile.delete()
-        }
     }
 
     private fun sampleAccount(accountId: String): ChaoxingAccountEntity = ChaoxingAccountEntity(

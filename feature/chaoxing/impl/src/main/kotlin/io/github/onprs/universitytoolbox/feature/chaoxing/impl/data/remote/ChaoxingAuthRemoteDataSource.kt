@@ -96,18 +96,10 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
     /** 初始化桌面端扫码登录临时会话并提取二维码地址。 */
     suspend fun createQrLoginSession(provisionalAccountId: String): AppResult<ChaoxingQrLoginSession> {
         return withContext(dispatchers.io) {
-            val request = Request.Builder()
-                .url(endpointConfig.loginPageUrl)
-                .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
-                .tag(AccountContext::class.java, AccountContext(provisionalAccountId))
-                .get()
-                .build()
-
-            val response = when (val result = executor.executeText(request)) {
+            val pageState = when (val result = fetchQrLoginPageState(provisionalAccountId)) {
                 is AppResult.Success -> result.data
                 is AppResult.Failure -> return@withContext result
             }
-            val pageState = htmlParser.parseLoginPageState(response.body)
             val uuid = pageState.uuid
             val enc = pageState.enc
             if (uuid.isNullOrBlank() || enc.isNullOrBlank()) {
@@ -130,11 +122,44 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
         }
     }
 
+    /**
+     * 超星 `/login` 在移动端 UA 下会 302 重定向到 `/mlogin`，此处优先以桌面浏览器 UA 获取扫码页，
+     * 若仍遇 3xx 跳转则自动回退读取 `/mlogin` 提取二维码凭证。
+     */
+    private suspend fun fetchQrLoginPageState(provisionalAccountId: String): AppResult<ChaoxingLoginPageState> {
+        val desktopRequest = Request.Builder()
+            .url(endpointConfig.loginPageUrl)
+            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.DESKTOP_WEB_USER_AGENT)
+            .tag(AccountContext::class.java, AccountContext(provisionalAccountId))
+            .get()
+            .build()
+        val primaryResponse = when (val result = executor.executeText(desktopRequest)) {
+            is AppResult.Success -> result.data
+            is AppResult.Failure -> return result
+        }
+        val primaryState = htmlParser.parseLoginPageState(primaryResponse.body)
+        val hasPrimaryCredentials = !primaryState.uuid.isNullOrBlank() && !primaryState.enc.isNullOrBlank()
+        if (hasPrimaryCredentials || primaryResponse.code !in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX) {
+            return AppResult.Success(primaryState)
+        }
+        val fallbackRequest = Request.Builder()
+            .url(endpointConfig.mloginPageUrl)
+            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+            .tag(AccountContext::class.java, AccountContext(provisionalAccountId))
+            .get()
+            .build()
+        return when (val fallbackRes = executor.executeText(fallbackRequest)) {
+            is AppResult.Success -> AppResult.Success(htmlParser.parseLoginPageState(fallbackRes.data.body))
+            is AppResult.Failure -> fallbackRes
+        }
+    }
+
     /** 下载登录二维码图片字节流。 */
     suspend fun fetchQrImageBytes(provisionalAccountId: String, qrImageUrl: String): AppResult<ByteArray> {
         val request = Request.Builder()
             .url(qrImageUrl)
-            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.DESKTOP_WEB_USER_AGENT)
+            .header(ChaoxingHttpExecutor.HEADER_REFERER, endpointConfig.loginPageUrl)
             .tag(AccountContext::class.java, AccountContext(provisionalAccountId))
             .get()
             .build()
@@ -157,8 +182,9 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
             .build()
         val request = Request.Builder()
             .url(endpointConfig.getAuthStatusV2Url)
-            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.DESKTOP_WEB_USER_AGENT)
             .header(ChaoxingHttpExecutor.HEADER_REFERER, endpointConfig.loginPageUrl)
+            .header(ChaoxingHttpExecutor.HEADER_ORIGIN, endpointConfig.passportBaseUrl)
             .header(ChaoxingHttpExecutor.HEADER_X_REQUESTED_WITH, ChaoxingHttpExecutor.X_REQUESTED_WITH_AJAX)
             .tag(AccountContext::class.java, AccountContext(provisionalAccountId))
             .post(form)
@@ -338,6 +364,8 @@ class ChaoxingAuthRemoteDataSource @Inject constructor(
     }
 
     companion object {
+        private const val HTTP_REDIRECT_MIN = 300
+        private const val HTTP_REDIRECT_MAX = 399
         private const val QR_STATUS_WAITING = "3"
         private const val QR_STATUS_SCANNED = "4"
         private const val QR_STATUS_CANCELLED = "6"

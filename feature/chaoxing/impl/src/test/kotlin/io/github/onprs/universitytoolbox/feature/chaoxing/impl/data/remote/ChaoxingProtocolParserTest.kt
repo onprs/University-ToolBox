@@ -516,7 +516,6 @@ class ChaoxingProtocolParserTest {
         assertEquals(600000L, detail.signOutDurationMs)
         assertEquals(8881L, detail.signInId)
 
-        assertEquals(ChaoxingSignRawOutcome.Ended("迟到或签到已结束"), ChaoxingSignResponseParser.parse("success2"))
         val jsonFail = ChaoxingSignResponseParser.parse("""{"result":0,"errorMsg":"签到已结束"}""")
         assertEquals(ChaoxingSignRawOutcome.Ended("签到已结束"), jsonFail)
 

@@ -367,38 +367,39 @@ class ChaoxingRemoteDataSource @Inject constructor(
     }
 
     /** 获取拍照签到云盘上传临时令牌 `_token`。 */
-    suspend fun requestPanUploadToken(accountId: String): AppResult<String> = withContext(dispatchers.io) {
-        val request = Request.Builder()
-            .url(endpointConfig.panUserValidUrl)
-            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
-            .tag(AccountContext::class.java, AccountContext(accountId))
-            .get()
-            .build()
+    suspend fun requestPanUploadToken(accountId: String, userAgent: String? = null): AppResult<String> =
+        withContext(dispatchers.io) {
+            val request = Request.Builder()
+                .url(endpointConfig.panUserValidUrl)
+                .header(
+                    ChaoxingHttpExecutor.HEADER_USER_AGENT,
+                    userAgent?.takeIf { it.isNotBlank() } ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT,
+                )
+                .tag(AccountContext::class.java, AccountContext(accountId))
+                .get()
+                .build()
 
-        val response = when (val result = executor.executeText(request)) {
-            is AppResult.Success -> result.data
-            is AppResult.Failure -> return@withContext result
-        }
-        if (executor.isSessionExpiredResponse(response)) {
-            return@withContext AppResult.Failure(DomainError.Unauthorized("会话已过期，请重新登录"))
-        }
-        val dto = ChaoxingProtocolParsers.parsePanUserValid(response.body)
-            ?: return@withContext AppResult.Failure(DomainError.Network("云盘令牌响应解析失败"))
-
-        val token = dto.token
-        if (!dto.result || token.isNullOrBlank()) {
-            val isUnauthorized = dto.newCode == PAN_AUTH_EXPIRED_NEW_CODE ||
-                dto.code == PAN_AUTH_EXPIRED_CODE ||
-                dto.code == PAN_AUTH_FORBIDDEN_CODE
-            val errMsg = dto.msg.orEmpty().ifBlank { "获取云盘上传令牌失败" }
-            return@withContext if (isUnauthorized) {
-                AppResult.Failure(DomainError.Unauthorized(errMsg))
-            } else {
-                AppResult.Failure(DomainError.Network(errMsg))
+            val response = when (val result = executor.executeText(request)) {
+                is AppResult.Success -> result.data
+                is AppResult.Failure -> return@withContext result
             }
+            if (executor.isSessionExpiredResponse(response)) {
+                return@withContext AppResult.Failure(DomainError.Unauthorized("会话已过期，请重新登录"))
+            }
+            val dto = ChaoxingProtocolParsers.parsePanUserValid(response.body)
+                ?: return@withContext AppResult.Failure(DomainError.Network("云盘令牌响应解析失败"))
+
+            val token = dto.token
+            if (!dto.result || token.isNullOrBlank()) {
+                val errMsg = dto.msg.orEmpty().ifBlank { "获取云盘上传令牌失败" }
+                return@withContext if (isPanAuthFailure(dto.code, dto.newCode, errMsg)) {
+                    AppResult.Failure(DomainError.Unauthorized(errMsg))
+                } else {
+                    AppResult.Failure(DomainError.Network(errMsg))
+                }
+            }
+            AppResult.Success(token)
         }
-        AppResult.Success(token)
-    }
 
     /** 上传拍照签到图片至超星云盘并返回 `objectId`。 */
     suspend fun uploadSignPhoto(
@@ -407,6 +408,7 @@ class ChaoxingRemoteDataSource @Inject constructor(
         token: String,
         fileName: String,
         imageBytes: ByteArray,
+        userAgent: String? = null,
     ): AppResult<String> = withContext(dispatchers.io) {
         val effectiveUid = resolveEffectiveUid(accountId, uid)
         val body = MultipartBody.Builder()
@@ -426,7 +428,10 @@ class ChaoxingRemoteDataSource @Inject constructor(
 
         val request = Request.Builder()
             .url(endpointConfig.panUploadUrl)
-            .header(ChaoxingHttpExecutor.HEADER_USER_AGENT, ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT)
+            .header(
+                ChaoxingHttpExecutor.HEADER_USER_AGENT,
+                userAgent?.takeIf { it.isNotBlank() } ?: ChaoxingEndpointConfig.MOBILE_WEB_USER_AGENT,
+            )
             .apply {
                 if (!pAuthToken.isNullOrBlank()) {
                     header(ChaoxingHttpExecutor.HEADER_P_AUTH_TOKEN, pAuthToken)
@@ -448,12 +453,27 @@ class ChaoxingRemoteDataSource @Inject constructor(
 
         val objectId = dto.objectId ?: dto.data?.objectId
         if (!dto.result || objectId.isNullOrBlank()) {
-            return@withContext AppResult.Failure(
-                DomainError.Network(dto.msg.orEmpty().ifBlank { "照片上传失败" }),
-            )
+            val errMsg = dto.msg.orEmpty().ifBlank { "照片上传失败" }
+            return@withContext if (isPanAuthFailure(dto.code, dto.newCode, errMsg)) {
+                AppResult.Failure(DomainError.Unauthorized(errMsg))
+            } else {
+                AppResult.Failure(DomainError.Network(errMsg))
+            }
         }
         AppResult.Success(objectId)
     }
+
+    private fun isPanAuthFailure(code: Int?, newCode: Int?, message: String): Boolean =
+        newCode == PAN_AUTH_EXPIRED_NEW_CODE ||
+            newCode == PAN_AUTH_NO_PERMISSION_NEW_CODE ||
+            code == PAN_AUTH_EXPIRED_CODE ||
+            code == PAN_AUTH_FORBIDDEN_CODE ||
+            message.contains("token", ignoreCase = true) ||
+            message.contains("illegal", ignoreCase = true) ||
+            message.contains("非法") ||
+            message.contains("不被允许访问") ||
+            message.contains("登录") ||
+            message.contains("权限")
 
     /** 以标准表单 `POST` 提交签到或签退请求至 `/pptSign/stuSignajax`。 */
     suspend fun submitStuSignAjax(accountId: String, params: StuSignSubmitParams): AppResult<ChaoxingSignRawOutcome> {
@@ -569,6 +589,9 @@ class ChaoxingRemoteDataSource @Inject constructor(
                 is AppResult.Success -> result.data
                 is AppResult.Failure -> return@withContext result
             }
+            if (executor.isSessionExpiredResponse(response)) {
+                return@withContext AppResult.Failure(DomainError.Unauthorized("会话已过期，请重新登录"))
+            }
             val location = response.locationHeader.orEmpty()
             val redirected = ChaoxingQrParser.parse(location)
             if (redirected != null) {
@@ -623,6 +646,7 @@ class ChaoxingRemoteDataSource @Inject constructor(
         private const val HTTP_SUCCESS_MIN = 200
         private const val HTTP_SUCCESS_MAX = 299
         private const val PAN_AUTH_EXPIRED_NEW_CODE = 200013
+        private const val PAN_AUTH_NO_PERMISSION_NEW_CODE = 200007
         private const val PAN_AUTH_EXPIRED_CODE = -10
         private const val PAN_AUTH_FORBIDDEN_CODE = -4
         private const val DEFAULT_PHOTO_FILENAME = "sign_photo.jpg"

@@ -3,6 +3,7 @@ package io.github.onprs.universitytoolbox.core.scanner
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.media.ExifInterface
 import android.net.Uri
 import com.google.android.gms.tasks.Task
 import com.google.mlkit.vision.barcode.BarcodeScannerOptions
@@ -57,12 +58,12 @@ class MlKitDecoderBackend @Inject constructor(
                 )
             },
         ) {
-            val sampledBitmap = decodeDownsampledBitmapIfOversized(uri)
-            if (sampledBitmap != null) {
+            val sampled = decodeDownsampledBitmapIfOversized(uri)
+            if (sampled != null) {
                 try {
-                    processInputImage(InputImage.fromBitmap(sampledBitmap, 0))
+                    processInputImage(InputImage.fromBitmap(sampled.bitmap, sampled.rotationDegrees))
                 } finally {
-                    sampledBitmap.recycle()
+                    sampled.bitmap.recycle()
                 }
             } else {
                 val image = InputImage.fromFilePath(context, uri)
@@ -71,11 +72,15 @@ class MlKitDecoderBackend @Inject constructor(
         }
     }
 
-    private fun decodeDownsampledBitmapIfOversized(uri: Uri): Bitmap? = runCatching {
+    internal data class SampledDecodeBitmap(val bitmap: Bitmap, val rotationDegrees: Int)
+
+    internal fun decodeDownsampledBitmapIfOversized(uri: Uri): SampledDecodeBitmap? = runCatching {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        val boundsStream = context.contentResolver.openInputStream(uri) ?: return null
+        // 注意：inJustDecodeBounds=true 时 decodeStream 按 Android 规范永远返回 null，严禁对其返回值判空。
+        boundsStream.use { stream ->
             BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
+        }
         val width = bounds.outWidth
         val height = bounds.outHeight
         if (width <= 0 || height <= 0 || maxOf(width, height) <= MAX_STATIC_DECODE_DIMENSION_PX) {
@@ -83,10 +88,28 @@ class MlKitDecoderBackend @Inject constructor(
         }
         val sampleSize = calculateInSampleSize(width, height, MAX_STATIC_DECODE_DIMENSION_PX)
         val decodeOptions = BitmapFactory.Options().apply { inSampleSize = sampleSize }
-        context.contentResolver.openInputStream(uri)?.use { stream ->
+        val bitmap = context.contentResolver.openInputStream(uri)?.use { stream ->
             BitmapFactory.decodeStream(stream, null, decodeOptions)
-        }
+        } ?: return null
+        val rotationDegrees = readExifRotationDegrees(uri)
+        SampledDecodeBitmap(bitmap = bitmap, rotationDegrees = rotationDegrees)
     }.getOrNull()
+
+    private fun readExifRotationDegrees(uri: Uri): Int = runCatching {
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            when (
+                ExifInterface(stream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL,
+                )
+            ) {
+                ExifInterface.ORIENTATION_ROTATE_90 -> ROTATE_90_DEGREES
+                ExifInterface.ORIENTATION_ROTATE_180 -> ROTATE_180_DEGREES
+                ExifInterface.ORIENTATION_ROTATE_270 -> ROTATE_270_DEGREES
+                else -> 0
+            }
+        } ?: 0
+    }.getOrDefault(0)
 
     private suspend fun processInputImage(image: InputImage): List<BarcodeScanResult> {
         val options = BarcodeScannerOptions.Builder()
@@ -128,6 +151,9 @@ class MlKitDecoderBackend @Inject constructor(
 
     internal companion object {
         const val MAX_STATIC_DECODE_DIMENSION_PX = 2048
+        private const val ROTATE_90_DEGREES = 90
+        private const val ROTATE_180_DEGREES = 180
+        private const val ROTATE_270_DEGREES = 270
 
         fun calculateInSampleSize(width: Int, height: Int, maxDimension: Int): Int {
             var sampleSize = 1

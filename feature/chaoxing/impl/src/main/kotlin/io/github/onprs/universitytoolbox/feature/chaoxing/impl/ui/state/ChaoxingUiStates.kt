@@ -130,6 +130,7 @@ data class ChaoxingSignExecutionUiState(
     val longitudeInput: String = "",
     val addressInput: String = "",
     val photo: ImageBytesHolder? = null,
+    val isProcessingPhoto: Boolean = false,
     val captchaValidateInput: String = "",
     val pendingCaptchaId: String? = null,
     val pendingCaptchaEnc2: String? = null,
